@@ -110,47 +110,53 @@ utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 trap '' PIPE
 
 # ---- timing model ----------------------------------------------------------
-# The 120 s production mutation window covers only what happens on or after the
-# mutation boundary: deployment, stages B-F, and the final router cleanup. Stage
-# A runs before the boundary and is therefore not charged to the window.
+# Measured on the target 2026-11-28 rather than assumed. Ten samples of
+# `ssh ... true` gave 1129-1357 ms (median 1175 ms) and a batched three-command
+# read cost the same 1160-1191 ms, so nearly all of the cost is connection
+# setup: the budget scales with ROUND TRIPS, not with the number of commands
+# inside one call. 1.4 s is used as the conservative per-round-trip figure.
 #
-# The model is deliberately conservative: every ssh round trip is charged
-# COMMAND_SECONDS and every read-back READ_SECONDS rather than being assumed
-# free, so a run that fits in the model has margin in reality.
-COMMAND_SECONDS=${SADR_QUAL_COMMAND_SECONDS:-2}
-READ_SECONDS=${SADR_QUAL_READ_SECONDS:-1}
+# The post-boundary sequence makes 41 SSH round trips. Sixteen of them are
+# already inside the measured VI-D deploy (11 s) and teardown (8 s) times, so
+# only the remaining 25 are charged separately here.
+#
+# Window relationship, resolved explicitly so the margin is neither doubled nor
+# omitted:
+#   MAXDUR            120 s  approved production mutation window (authorization)
+#   DEADLINE = MAXDUR-30 = 90 s  device timer (--on-active), i.e. the enforced
+#                              experiment window; the 30 s difference is the
+#                              post-timer controller reserve, not a margin
+#   RECOVERY_MARGIN    15 s  must fit INSIDE DEADLINE
+# The gate below therefore requires model + margin <= DEADLINE.
+ROUND_TRIP_SECONDS=${SADR_QUAL_ROUND_TRIP_SECONDS:-1.4}
 RECOVERY_MARGIN=${SADR_QUAL_RECOVERY_MARGIN:-15}
+BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-25}
+DEPLOY_SECONDS=${SADR_QUAL_DEPLOY_SECONDS:-11}
+TEARDOWN_SECONDS=${SADR_QUAL_TEARDOWN_SECONDS:-8}
+LOCAL_SECONDS=${SADR_QUAL_LOCAL_SECONDS:-2}
 
 # phase_seconds: one probe phase sends MATCH_N matching and CONTROL_N control
-# datagrams concurrently and then settles.
+# datagrams concurrently, then settles. No SSH is involved.
 phase_seconds() {
     awk -v m="$MATCH_N" -v c="$CONTROL_N" -v i="$INTERVAL" \
-        'BEGIN { n = (m > c ? m : c); printf "%d", n * i + 2 }'
+        'BEGIN { n = (m > c ? m : c); printf "%d", n * i + 1.5 }'
 }
 
 r2_timing_model() { # prints "<seconds> <breakdown>"
-    local phase deploy installs reads teardown total
-    phase=$(phase_seconds)
-    deploy=11
-    # Post-boundary stages B-F: 5 probe phases.
-    # Device commands: B 4 installs, C 1 withdrawal, D 1 withdrawal, E 2
-    # restores, F 1 ordered cleanup = 9, plus timer arm/teardown = 3.
-    installs=12
-    # Read-backs after the boundary: B 3 snapshots, C 1, D 2, E 1, F 3,
-    # teardown 3, invariants 6.
-    reads=19
-    teardown=8
-    total=$((deploy + 5 * phase + installs * COMMAND_SECONDS + reads * READ_SECONDS + teardown))
-    printf '%s deploy=%s probes=5x%s installs=%sx%s reads=%sx%s teardown=%s margin=%s\n' \
-        "$total" "$deploy" "$phase" "$installs" "$COMMAND_SECONDS" "$reads" "$READ_SECONDS" \
-        "$teardown" "$RECOVERY_MARGIN"
+    # awk, not $(( )): the per-round-trip charge is fractional.
+    awk -v d="$DEPLOY_SECONDS" -v p="$(phase_seconds)" -v rt="$BOUNDARY_ROUND_TRIPS" \
+        -v s="$ROUND_TRIP_SECONDS" -v t="$TEARDOWN_SECONDS" -v l="$LOCAL_SECONDS" \
+        -v m="$RECOVERY_MARGIN" \
+        'BEGIN {
+            total = d + 5 * p + rt * s + t + l
+            printf "%.0f deploy=%s probes=5x%s round_trips=%sx%s teardown=%s local=%s margin=%s\n",
+                   total, d, p, rt, s, t, l, m
+        }'
 }
 r2_timing_model_text() { r2_timing_model; }
 
-# timing_window: the model plus the recovery margin must fit the window the
-# router actually enforces, which is DEADLINE (= MAXDUR - 30), not MAXDUR: the
-# device timer is armed with --on-active=$DEADLINE and cleans up when it fires.
-# Refuse before any mutation if the sequence does not fit.
+# timing_window / timing_required: the model plus the recovery margin must fit
+# the window the router actually enforces, DEADLINE, not MAXDUR.
 timing_window() { r2_timing_model | awk '{print $1;}'; }
 timing_required() { printf '%s\n' "$(( $(timing_window) + RECOVERY_MARGIN ))"; }
 
@@ -499,11 +505,38 @@ stage0_prepare() {
         controller_fail "cannot add the destination address"
     ip netns exec "$NS_E3" ip -6 addr add "$PROVIDER_VIA/128" dev "$MV3" nodad 2>"$CTRLERR" ||
         controller_fail "cannot add the synthetic provider next hop"
+    # Wait for the destination's DAD: a tentative address would silently break
+    # every probe phase and look like a dataplane failure.
+    local dad=""
+    for _ in $(seq 1 20); do
+        dad=$(ip netns exec "$NS_E2" ip -6 addr show dev "$MV2" 2>"$CTRLERR")
+        printf '%s' "$dad" | grep -q 'tentative' || break
+        sleep 0.25
+    done
+    if printf '%s' "$dad" | grep -q 'tentative'; then fail controller_preparation "destination DAD did not complete"; fi
+    if printf '%s' "$dad" | grep -q 'dadfailed'; then fail controller_preparation "destination DAD failed (address in use)"; fi
+    # A connected route for the controller /64 makes the global next hop
+    # resolvable inside the namespaces. The specific DEST/128 route added after
+    # it still wins, so the source reaches DEST through the router and never at
+    # Layer 2 — that is what makes the two forwarding paths distinguishable.
+    ip netns exec "$NS_E1" ip -6 route add "$PREFIX/64" dev "$MV1" 2>"$CTRLERR" ||
+        controller_fail "cannot add the controller /64 route in $NS_E1"
+    ip netns exec "$NS_E2" ip -6 route add "$PREFIX/64" dev "$MV2" 2>"$CTRLERR" ||
+        controller_fail "cannot add the controller /64 route in $NS_E2"
+    ip netns exec "$NS_E3" ip -6 route add "$PREFIX/64" dev "$MV3" 2>"$CTRLERR" ||
+        controller_fail "cannot add the controller /64 route in $NS_E3"
+    ip netns exec "$NS_E1" ip -6 route add "$DEST/128" via "$GW6" dev "$MV1" 2>"$CTRLERR" ||
+        controller_fail "cannot add the router path for DEST in $NS_E1"
     ip netns exec "$NS_E1" ip -6 route add default via "$GW6" dev "$MV1" 2>"$CTRLERR" ||
         controller_fail "cannot add the source default route"
+    # The destination must not try to reach the synthetic source directly.
+    ip netns exec "$NS_E2" ip -6 route add unreachable fd42:901::/64 2>"$CTRLERR" ||
+        controller_fail "cannot add the destination blackhole in $NS_E2"
     local e1_route
     e1_route=$(ip netns exec "$NS_E1" ip -6 route get "$DEST" 2>"$CTRLERR") ||
         controller_fail "cannot resolve DEST from the source endpoint"
+    printf '%s' "$e1_route" | grep -q "via $GW6" ||
+        fail controller_preparation "source route to DEST does not use the router: $e1_route"
     printf '%s' "$e1_route" | grep -q "dev $MV1" ||
         fail controller_preparation "source route to DEST does not use $MV1: $e1_route"
     E1_MAC=$(ip netns exec "$NS_E1" cat "/sys/class/net/$MV1/address" 2>"$CTRLERR") ||
@@ -669,7 +702,28 @@ stage1_preflight() {
         fail target_preflight "insufficient available memory"
     fi
     containment_check
-    stage_done stage1 pass "version=$VERSION kernel=$KERNEL fingerprint=$FINGERPRINT egress_if=$PREFIX_IF protected=5 lookup=$LOOKUP_BEFORE terminal=$TERMINAL_BEFORE table$TABLE=0 table41913=$T41913_BEFORE containment=pass"
+    neighbour_refresh_all
+    stage_done stage1 pass "version=$VERSION kernel=$KERNEL fingerprint=$FINGERPRINT egress_if=$PREFIX_IF protected=5 lookup=$LOOKUP_BEFORE terminal=$TERMINAL_BEFORE table$TABLE=0 table41913=$T41913_BEFORE containment=pass neighbours=refreshed"
+}
+
+# An IPv6 neighbour entry left by an earlier run stays STALE with a MAC that no
+# longer exists; the first phase would then spend its whole window probing the
+# dead MAC. E1's gateway NS proved that a solicitation sourced from the
+# endpoint's own global address refreshes the target's entry immediately, so
+# prime both paths with one ICMPv6 exchange and verify the result read-only.
+neighbour_refresh() {
+    local ns=$1 addr=$2 mac=$3 label=$4 entry
+    ip netns exec "$ns" ping -6 -c 1 -W 2 -I "$addr" "$GW6" >/dev/null 2>"$CTRLERR" ||
+        fail target_preflight "$label endpoint cannot exchange ND with the target from $addr"
+    entry=$(rssh "ip -6 neigh show $addr dev $PREFIX_IF") ||
+        fail target_preflight "$label neighbour read failed"
+    printf '%s' "$entry" | grep -Fqi "lladdr $mac" ||
+        fail target_preflight "$label neighbour entry was not refreshed to $mac: $entry"
+}
+
+neighbour_refresh_all() {
+    neighbour_refresh "$NS_E2" "$DEST" "$E2_MAC" destination
+    neighbour_refresh "$NS_E3" "$PROVIDER_VIA" "$E3_MAC" provider
 }
 
 containment_check() {
@@ -778,10 +832,12 @@ transfer() { # local remote
     local tmp="/tmp/.sadr-r2.$$.$RANDOM" remote_sha
     ssh "${SSH_OPTS[@]}" -i "$SSH_KEY" "$ROUTER" "cat > $tmp" <"$1" 2>>"$SSHLOG" ||
         fail device_mutation "transfer of $(basename "$1") failed"
-    rsudo "install -m 0755 -o root -g root $tmp '$2'" || fail device_mutation "root install of $(basename "$1") failed"
-    rsudo "rm -f $tmp" >/dev/null 2>&1 || true
-    remote_sha=$(rsudo "sha256sum '$2'" | awk '{print $1}') ||
-        fail device_mutation "cannot verify $(basename "$1") on the device"
+    # Install, drop the staging copy and read the installed hash in ONE round
+    # trip: measured setup is ~1.2 s per SSH call, so three separate calls would
+    # spend ~3.6 s per file for no extra evidence.
+    remote_sha=$(rsudo "install -m 0755 -o root -g root '$tmp' '$2' && rm -f '$tmp' && sha256sum '$2'") ||
+        fail device_mutation "root install of $(basename "$1") failed"
+    remote_sha=$(printf '%s\n' "$remote_sha" | awk '{print $1}')
     [ "$remote_sha" = "$(sha256sum "$1" | awk '{print $1}')" ] ||
         fail device_mutation "transferred $(basename "$1") hash mismatch"
 }
