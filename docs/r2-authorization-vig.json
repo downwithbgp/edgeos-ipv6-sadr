@@ -1,0 +1,28 @@
+{
+  "schema": "sadr-qualification-authorization/1",
+  "authorization_reference": "Maintainer decision - Phase VI-G: Complete R2 target qualification (2026-11-28), sections 3 and 4",
+  "maintainer_instruction": "Phase VI-G: one additional R2 production mutation session on the previously identified production ER-X; approved routing envelope unchanged; maximum window 180 s; device watchdog no later than 150 s from the mutation boundary with the final 30 s controller reserve",
+  "approved_resource_manifest": "docs/phase-vi-e/r2-request.md section 2 (approved envelope, exactly these objects)",
+  "device_id": "Ubiquiti EdgeRouter",
+  "device_fingerprint": "0896090dabbf415be33b51fe09e1edad5605e65febb95db9293bbe6b2d667440",
+  "profile": "canary",
+  "target_class": "production",
+  "test_ids": [
+    "R2-provider-table"
+  ],
+  "max_duration_seconds": 180,
+  "approved_mutation_scope": "one additional R2 provider-table session on the production ER-X: synthetic source fd42:901::a1/128; provider table 10001; lookup rule from fd42:901::a1 lookup 10001 pref 21030; terminal rule from fd42:901::a1 unreachable pref 21031; one unicast route fd42:900::a2/128 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 in table 10001; one unreachable default metric 4096 proto 194 in table 10001; existing lab VXLAN infrastructure and temporary controller-side endpoints; maximum production mutation window 180 s including cleanup; no main-table, table 10000, second provider table, router interface, firewall, offload, package, BGP, table 41913 or rules 10410-10414 change",
+  "recovery": "device-local systemd-run watchdog armed with the remaining time to 150 s from the mutation boundary (2 s scheduling allowance), retaining the final 30 s controller reserve; r2-cleanup.sh ordered deletion (lookup, unicast, table guard, terminal last) with exact-match refusal of foreign state, no blanket flush and idempotent steps; runtime-directory cleanup restricted to the exact root-owned 0700 directory and retained while owned rules remain; controller verification of rule/route/timer/runtime-directory absence and protected invariants (rules 10410-10414 = 5, table 41913 = 2); independent external verifier using the same explicit SSH context; no automatic mutating retry",
+  "not_before": "2026-11-28T23:47:46Z",
+  "not_after": "2026-11-28T23:57:46Z",
+  "artifact_sha256": "",
+  "adapter_sha256": "8f79b42af3e2495beb19c42f4c5ec38871e2b3587f7d6a462e6ad0c2960b801a",
+  "cleanup_sha256": "eaecdf2511c5a9a33be413523da3b5fac2e4d4c71545f8c1e2f8ca7b4da3569e",
+  "install_sha256": "841a1c9f364ac3d4d1a127333f11c883dabcf552e8a423033b1a76d9887e737a",
+  "execution_manifest": "docs/r1-execution-manifest.json",
+  "execution_manifest_sha256": "f6674d75831efac288dede1702a086a63832593376e1807d07c1d753ab7a45f6",
+  "topology": "production ER-X over the existing permitted lab VXLAN vxlan900/vxlan900c; explicit controller interface/gateway override; no firewall change",
+  "status": "active",
+  "timing_policy": "not_before is the actual UTC time of explicit operator execution initiation; not_after = not_before + 600 s; the production mutation window is at most 180 s including cleanup; device watchdog recovery is no later than 150 s from the mutation boundary with the final 30 s controller reserve; the deadline begins at the first production mutation or privileged temporary router-side deployment and is not extended; no automatic renewal or unattended future execution",
+  "consumption_policy": "consumed at the first production mutation or deployment of privileged temporary router-side execution infrastructure; strictly non-mutating preflight failures do not consume; no automatic mutating retry"
+}
