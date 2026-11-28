@@ -833,11 +833,15 @@ transfer() { # local remote
     ssh "${SSH_OPTS[@]}" -i "$SSH_KEY" "$ROUTER" "cat > $tmp" <"$1" 2>>"$SSHLOG" ||
         fail device_mutation "transfer of $(basename "$1") failed"
     # Install, drop the staging copy and read the installed hash in ONE round
-    # trip: measured setup is ~1.2 s per SSH call, so three separate calls would
-    # spend ~3.6 s per file for no extra evidence.
-    remote_sha=$(rsudo "install -m 0755 -o root -g root '$tmp' '$2' && rm -f '$tmp' && sha256sum '$2'") ||
-        fail device_mutation "root install of $(basename "$1") failed"
-    remote_sha=$(printf '%s\n' "$remote_sha" | awk '{print $1}')
+    # trip. The whole chain must run inside one privileged shell: rsudo()
+    # prefixes only the first command with sudo, so a bare `install && rm &&
+    # sha256sum` chain runs the hash read as the unprivileged user and fails on
+    # the root-only 0700 runtime directory (the Phase VI-F deploy failure).
+    remote_sha=$(rsudo_err "sh -c 'install -m 0755 -o root -g root \"$tmp\" \"$2\" && rm -f \"$tmp\" && sha256sum \"$2\"'") ||
+        fail device_mutation "root install/hash of $(basename "$1") failed: $remote_sha"
+    # rssh_err merges stderr into stdout; extract the hash line explicitly so a
+    # benign warning cannot turn a successful install into a hash mismatch.
+    remote_sha=$(printf '%s\n' "$remote_sha" | awk '/^[0-9a-f]{64}[[:space:]]/{print $1; exit}')
     [ "$remote_sha" = "$(sha256sum "$1" | awk '{print $1}')" ] ||
         fail device_mutation "transferred $(basename "$1") hash mismatch"
 }

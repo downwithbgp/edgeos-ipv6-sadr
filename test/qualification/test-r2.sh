@@ -366,5 +366,18 @@ else
     bad "install refused after a --step withdrawal; stage E cannot restore"
 fi
 
+# ---- transfer must install and hash in one privileged shell ------------------
+# rsudo() prefixes only the first command with sudo. A bare install && rm &&
+# sha256sum chain therefore ran the hash read as the unprivileged user and
+# failed on the root-only 0700 runtime directory (the Phase VI-F deploy
+# failure). The whole chain must be one `sh -c` under the single sudo.
+# This is a structural tripwire, not a behavioral test: it catches the known
+# text pattern, not the same class elsewhere.
+if grep -Fq "rsudo_err \"sh -c 'install" "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "transfer installs and hashes inside one privileged shell"
+else
+    bad "transfer hash read is not inside the privileged shell (rsudo sudo scope)"
+fi
+
 echo "r2 tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
