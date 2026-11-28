@@ -22,6 +22,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/qualification/lib/identity.sh"
 # shellcheck source=/dev/null
 . "$ROOT/qualification/lib/controller.sh"
+# shellcheck source=/dev/null
+. "$ROOT/qualification/lib/probes.sh"
 
 SELECTOR=${SADR_QUAL_SELECTOR:-fd42:901::a1}
 PREF=${SADR_QUAL_PRIORITY:-21031}
@@ -36,6 +38,7 @@ TEST_ID=${SADR_QUAL_TEST_ID:-}
 SCOPE=${SADR_QUAL_APPROVED_SCOPE:-}
 NOT_AFTER=${SADR_QUAL_NOT_AFTER:-}
 MAXDUR=${SADR_QUAL_MAX_DURATION:-}
+CONTROLLER_DEADLINE=${SADR_QUAL_CONTROLLER_DEADLINE:-300}
 FINGERPRINT=${SADR_QUAL_DEVICE_FINGERPRINT:-}
 DEVICE_ID=${SADR_QUAL_DEVICE_ID:-}
 ADAPTER_SHA=${SADR_QUAL_ADAPTER_SHA256:-}
@@ -97,13 +100,15 @@ CTRLERR="$OUT/controller.err"
 
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+trap '' PIPE
+
 if [ "$MODE" = "plan" ]; then
     if [ -n "$CTRL_IF" ]; then
         CTRL_PATH="$CTRL_IF via $CTRL_GW6 (explicit override)"
     else
         CTRL_PATH="derived from the controller default path"
     fi
-    cat <<EOF
+    cat <<EOF || true
 R1 plan (no device contact, no local change):
   selector:    $SELECTOR/128 (synthetic ULA, verified unused)
   priority:    $PREF, action unreachable, no table/route/interface change
@@ -124,6 +129,13 @@ EOF
     exit 0
 fi
 
+# The console is best-effort: the stage and result files are authoritative, and
+# neither a broken console pipe nor a closed stdout may interrupt recovery or
+# cleanup. Guard both duplications so a dead console cannot abort the run before
+# the result is written.
+if ! exec 3>&1 2>/dev/null; then exec 3>/dev/null; fi
+exec >>"$OUT/adapter.log" 2>&1 || true
+
 STARTED_UTC=$(utc)
 CURRENT_STAGE=startup
 RESULT_STATUS=running
@@ -133,6 +145,12 @@ FAILURE_STAGE=""
 FAILING_COMMAND=""
 FAILING_STATUS=""
 FAILING_SOURCE=""
+EXPERIMENT_STATUS=running
+ORCH_STATUS=running
+ORCH_EXIT=""
+ORCH_SIGNAL=""
+DEADLINE_TRIPPED=0
+IN_EXIT=0
 
 # Controller resources, all uniquely tagged by this run.
 RUN_TAG=""
@@ -221,12 +239,24 @@ stage_enter() { # stage detail
     CURRENT_STAGE=$1
     json_append "$STAGES_FILE" enter "$1" running "$2"
     say "stage $1: $2"
+    deadline_check
 }
 
 stage_done() { # stage status detail
     local event="done"
     json_append "$STAGES_FILE" "$event" "$1" "$2" "$3"
     say "stage $1: $2"
+}
+
+# The controller deadline bounds the whole run (preflight, baseline, mutation,
+# restoration and final reporting). It must never fire from the exit path, or
+# the final result would be lost just as it is written.
+deadline_check() {
+    [ "$IN_EXIT" -eq 0 ] || return 0
+    [ "$DEADLINE_TRIPPED" -eq 0 ] || return 0
+    [ "$SECONDS" -le "$CONTROLLER_DEADLINE" ] && return 0
+    DEADLINE_TRIPPED=1
+    fail controller_deadline "controller execution deadline exceeded (${SECONDS}s > ${CONTROLLER_DEADLINE}s)"
 }
 
 diag() { # detail [command] [exit_status] [source]
@@ -245,7 +275,7 @@ class_for_stage() {
     esac
 }
 
-say() { printf '%s %s\n' "$(utc)" "$*" | tee -a "$OUT/adapter.log" >&2; }
+say() { printf '%s %s\n' "$(utc)" "$*" >>"$OUT/adapter.log" 2>/dev/null || true; }
 
 fail() { # class message [exit_status]
     local class=$1 msg=$2 status=${3:-1}
@@ -256,6 +286,10 @@ fail() { # class message [exit_status]
     FAILING_COMMAND=${4:-}
     FAILING_STATUS=$status
     FAILING_SOURCE=${BASH_LINENO[0]:-}
+    case "$class" in
+        cleanup|controller_cleanup) ;;
+        *) EXPERIMENT_STATUS=fail ;;
+    esac
     say "FAIL: $msg"
     stage_done "$CURRENT_STAGE" fail "$msg"
     diag "$msg" "${4:-}" "$status" "${BASH_LINENO[0]:-}"
@@ -528,6 +562,10 @@ write_result() {
     add_env RESULT_B_CONTROL "$B_CONTROL"
     add_env RESULT_A2_MATCH "$A2_MATCH"
     add_env RESULT_A2_CONTROL "$A2_CONTROL"
+    add_env RESULT_EXPERIMENT_STATUS "$EXPERIMENT_STATUS"
+    add_env RESULT_ORCH_STATUS "$ORCH_STATUS"
+    add_env RESULT_ORCH_EXIT "$ORCH_EXIT"
+    add_env RESULT_ORCH_SIGNAL "$ORCH_SIGNAL"
     add_env RESULT_RULE_DELETED "$RULE_DELETED"
     add_env RESULT_RULE_ABSENT "$RULE_ABSENT"
     add_env RESULT_RULE_CLEANUP_DETAIL "$RULE_CLEANUP_DETAIL"
@@ -638,6 +676,11 @@ result = {
             "icmp_capture": env("RESULT_ICMP_PCAP_PID"),
         },
     },
+    "experiment": {"status": env("RESULT_EXPERIMENT_STATUS", "unknown")},
+    "orchestration": {"status": env("RESULT_ORCH_STATUS", "unknown"),
+                      "exit_status": env_int("RESULT_ORCH_EXIT"),
+                      "signal": env("RESULT_ORCH_SIGNAL"),
+                      "interrupted": env("RESULT_ORCH_SIGNAL") != ""},
     "cleanup": {
         "rule": {"deleted": env("RESULT_RULE_DELETED") == "1",
                  "absent": env("RESULT_RULE_ABSENT") == "1",
@@ -701,11 +744,18 @@ os.replace(tmp, path)
 print(json.dumps({"status": status, "ok": result["ok"], "result": str(path)},
                  sort_keys=True))
 PY
+    printf 'verdict: %s (experiment=%s orchestration=%s cleanup_device=%s cleanup_local=%s) result=%s\n' \
+        "$RESULT_STATUS" "$EXPERIMENT_STATUS" "$ORCH_STATUS" "$DEVICE_CLEANUP_STATUS" "$LOCAL_CLEANUP_STATUS" "$RESULT_FILE" \
+        >&3 2>/dev/null || true
+    if [ "$RESULT_STATUS" != "pass" ]; then
+        printf 'failure: %s: %s\n' "$RESULT_CLASS" "$RESULT_MESSAGE" >&3 2>/dev/null || true
+    fi
 }
 
 on_exit() {
     local rc=$?
     local failed_stage=$CURRENT_STAGE
+    IN_EXIT=1
     trap - ERR EXIT INT TERM
     set +e
     if [ "$BOUNDARY" -eq 1 ] && [ "$DEVICE_CLEANED" -eq 0 ]; then
@@ -729,20 +779,36 @@ on_exit() {
     fi
     stage_enter exit_cleanup "final cleanup audit"
     stage_done exit_cleanup "$cleanup_status" "$cleanup_detail"
+
+    # Three verdicts, recorded independently:
+    #   experiment    — did the dataplane observation complete and pass?
+    #   cleanup       — did every owned resource go away?
+    #   orchestration — how did this process end?
+    # A dead console, a signal or a non-zero outer exit status must never
+    # rewrite a completed experiment. The status below is the qualification
+    # verdict (experiment and cleanup); the orchestration outcome is recorded
+    # beside it, and it still sets the outer exit status.
+    ORCH_EXIT=$rc
+    ORCH_STATUS=pass
+    if [ "$rc" -ne 0 ]; then
+        ORCH_STATUS=fail
+        if [ "$rc" -ge 128 ]; then ORCH_SIGNAL=$((rc - 128)); fi
+    fi
+    if [ "$EXPERIMENT_STATUS" = "running" ]; then EXPERIMENT_STATUS=fail; fi
     if [ "$RESULT_STATUS" = "running" ] || [ -z "$RESULT_STATUS" ]; then
+        # The run ended without a verdict. The class records whether the
+        # process or the harness ended it.
         RESULT_STATUS=fail
-        RESULT_CLASS=harness
-        RESULT_MESSAGE="uncaught exit rc=$rc"
+        if [ "$ORCH_STATUS" = "fail" ]; then
+            RESULT_CLASS=orchestration
+            RESULT_MESSAGE="orchestration failure before a verdict: rc=$rc${ORCH_SIGNAL:+ signal=$ORCH_SIGNAL}"
+        else
+            RESULT_CLASS=harness
+            RESULT_MESSAGE="uncaught exit rc=$rc"
+        fi
         FAILURE_STAGE=$failed_stage
         FAILING_STATUS=$rc
         stage_done "$failed_stage" fail "$RESULT_MESSAGE"
-    fi
-    if [ "$RESULT_STATUS" = "pass" ] && [ "$rc" -ne 0 ]; then
-        RESULT_STATUS=fail
-        RESULT_CLASS=harness
-        RESULT_MESSAGE="non-zero exit rc=$rc"
-        FAILURE_STAGE=$failed_stage
-        FAILING_STATUS=$rc
     fi
     if [ "$RESULT_STATUS" = "pass" ] && [ "$cleanup_status" != "pass" ]; then
         RESULT_STATUS=fail
@@ -774,6 +840,10 @@ printf '%s' "$SELECTOR" | grep -Eq '^[0-9a-f:]+$' || fail harness "invalid selec
 printf '%s' "$PREF" | grep -Eq '^[0-9]+$' || fail harness "invalid priority: $PREF"
 if [ "$PREF" -lt 1 ] || [ "$PREF" -gt 32767 ]; then fail harness "priority out of range: $PREF"; fi
 if [ "$MAXDUR" -lt 1 ] || [ "$MAXDUR" -gt 3600 ]; then fail harness "duration out of range: $MAXDUR"; fi
+printf '%s' "$CONTROLLER_DEADLINE" | grep -Eq '^[0-9]+$' || fail harness "invalid controller deadline"
+if [ "$CONTROLLER_DEADLINE" -lt 60 ] || [ "$CONTROLLER_DEADLINE" -gt 3600 ]; then
+    fail harness "controller deadline out of range: $CONTROLLER_DEADLINE"
+fi
 printf '%s' "$FINGERPRINT" | grep -Eq '^[0-9a-f]{64}$' || fail harness "invalid device fingerprint"
 if [ -n "$ADAPTER_SHA" ]; then
     [ "$(sha256sum "$0" | awk '{print $1}')" = "$ADAPTER_SHA" ] || fail harness "adapter hash mismatch"
@@ -799,6 +869,17 @@ if [ "$MODE" = "execute" ]; then
 else
     DEADLINE=$MAXDUR
 fi
+
+# The controller deadline bounds the whole run — preparation, preflight, the
+# baseline phase, the device mutation window, restoration and final reporting —
+# not just the mutation. The device timer remains the independent enforcement
+# of the mutation window on the router. Refuse a budget that would cut the run
+# off before its last stage rather than silently truncating it.
+phase_seconds=$(awk -v m="$MATCH_N" -v c="$CONTROL_N" -v i="$INTERVAL" \
+    'BEGIN { n = (m > c ? m : c); printf "%d", n * i + 1 }')
+required_budget=$((DEADLINE + 2 * phase_seconds + 30))
+[ "$CONTROLLER_DEADLINE" -ge "$required_budget" ] ||
+    fail harness "controller deadline ${CONTROLLER_DEADLINE}s cannot cover the run (>= ${required_budget}s required)"
 
 # ---- controller privilege, before any endpoint preparation ----
 if [ "$MODE" != "preflight" ]; then
@@ -1111,7 +1192,7 @@ containment_check() {
 }
 
 # ---- Stage 2: A1 baseline ----
-count_src() { grep -c "^SRC $1$" "$LISTEN_LOG" 2>/dev/null || true; }
+count_src() { sadr_count_src "$LISTEN_LOG" "$1"; }
 phase() { # tag match_n control_n
     ( ip netns exec "$NS_E1" python3 "$OUT/send.py" "$SELECTOR" "$D" "$PORT" "$2" "$INTERVAL" "m-$1" "$HOPLIMIT" ) &
     local mpid=$!
@@ -1248,10 +1329,8 @@ execute_mutation() {
     e2_before_match=$(tcpdump -nn -r "$OUT/e2.pcap" 2>/dev/null | grep -c "$SELECTOR" || true)
     e2_before_control=$(tcpdump -nn -r "$OUT/e2.pcap" 2>/dev/null | grep -c "$C" || true)
     phase b "$MATCH_N" "$CONTROL_N"
-    B_MATCH=$(grep -c "^SRC $SELECTOR$" "$LISTEN_LOG" 2>/dev/null || true)
-    B_CONTROL=$(count_src "$C")
-    B_MATCH=$((B_MATCH - A1_MATCH))
-    B_CONTROL=$((B_CONTROL - A1_CONTROL))
+    B_MATCH=$(sadr_phase_delta "$LISTEN_LOG" "$SELECTOR" "$A1_MATCH")
+    B_CONTROL=$(sadr_phase_delta "$LISTEN_LOG" "$C" "$A1_CONTROL")
     say "B matching=$B_MATCH control=$B_CONTROL"
     [ "$B_MATCH" -eq 0 ] || fail device_mutation "$B_MATCH matching packets reached the destination under the guard"
     [ "$B_CONTROL" -eq "$CONTROL_N" ] || fail device_mutation "control flow did not survive the guard ($B_CONTROL/$CONTROL_N)"
@@ -1285,14 +1364,17 @@ execute_mutation() {
 
     stage_enter a2 "restored baseline (A2)"
     phase a2 "$MATCH_N" "$CONTROL_N"
-    A2_MATCH=$(( $(count_src "$SELECTOR") - A1_MATCH ))
-    A2_CONTROL=$(( $(count_src "$C") - A1_CONTROL ))
+    # Per-phase counts: subtract both earlier phases so B's contribution to the
+    # cumulative listener log cannot be attributed to A2.
+    A2_MATCH=$(sadr_phase_delta "$LISTEN_LOG" "$SELECTOR" $((A1_MATCH + B_MATCH)))
+    A2_CONTROL=$(sadr_phase_delta "$LISTEN_LOG" "$C" $((A1_CONTROL + B_CONTROL)))
     say "A2 matching=$A2_MATCH control=$A2_CONTROL"
     [ "$A2_MATCH" -eq "$MATCH_N" ] || fail device_mutation "matching flow did not recover ($A2_MATCH/$MATCH_N)"
-    [ "$A2_CONTROL" -eq $((B_CONTROL + CONTROL_N)) ] || fail device_mutation "control flow did not continue ($A2_CONTROL)"
+    [ "$A2_CONTROL" -eq "$CONTROL_N" ] || fail device_mutation "control flow did not continue ($A2_CONTROL/$CONTROL_N)"
     verify_forwarding A2
     verify_invariants A2 device_mutation
     stage_done a2 pass "matching=$A2_MATCH/$MATCH_N control=$A2_CONTROL; rule absent; route recovered; forwarding and invariants verified"
+    EXPERIMENT_STATUS=pass
 
     stage_enter device_teardown "timer teardown and runtime-directory cleanup"
     if teardown_device; then
@@ -1307,6 +1389,7 @@ execute_mutation() {
 if [ "$MODE" = "preflight" ]; then
     derive_local_path
     stage1_preflight
+    EXPERIMENT_STATUS=pass
     RESULT_STATUS=pass
     exit 0
 fi
@@ -1315,6 +1398,7 @@ if [ "$MODE" = "baseline" ]; then
     stage0_prepare
     stage1_preflight
     stage2_a1
+    EXPERIMENT_STATUS=pass
     stage_enter controller_cleanup "controller resource cleanup"
     if cleanup_local; then
         stage_done controller_cleanup pass "$LOCAL_CLEANUP_DETAIL"

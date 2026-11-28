@@ -305,5 +305,110 @@ else
     echo "FAIL: adapter sequence is not rule removal -> A2 -> teardown ($order)" >&2; fail=$((fail + 1))
 fi
 
+# ---- shared probe counters and closed-console robustness ----
+# shellcheck source=/dev/null
+. "$ROOT/qualification/lib/probes.sh"
+printf 'SRC fd42:901::a1\nSRC fd42:900::a3\nSRC fd42:901::a1\n' >"$TMP/probes.log"
+if [ "$(sadr_count_src "$TMP/probes.log" fd42:901::a1)" -eq 2 ] &&
+    [ "$(sadr_phase_delta "$TMP/probes.log" fd42:901::a1 1)" -eq 1 ] &&
+    [ "$(sadr_count_src "$TMP/missing-probes.log" fd42:901::a1)" -eq 0 ]; then
+    echo "PASS: probe counters handle cumulative, per-phase and missing logs"
+    pass=$((pass + 1))
+else
+    echo "FAIL: probe counter handling" >&2; fail=$((fail + 1))
+fi
+if bash "$ROOT/qualification/adapters/r1-canary.sh" --plan --out "$TMP/plan-closed" 1>&- 2>/dev/null; then
+    echo "PASS: adapter plan survives a closed console (SIGPIPE-safe)"
+    pass=$((pass + 1))
+else
+    echo "FAIL: adapter plan failed with a closed console" >&2; fail=$((fail + 1))
+fi
+
+# ---- reporting must outlive the console ----
+# These reach on_exit/write_result (the --plan path returns before it). The
+# adapter fails its harness validation without contacting anything, so the
+# assertions are about the durable result, not about the failure.
+report_result() { # out-dir
+    python3 - "$1/adapter-result.json" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+except Exception:
+    raise SystemExit(1)
+ok = (d.get("status") == "fail"
+      and set(d.get("experiment", {})) == {"status"}
+      and set(d.get("orchestration", {})) == {"status", "exit_status", "signal", "interrupted"}
+      and "device" in d.get("cleanup", {}) and "local" in d.get("cleanup", {}))
+raise SystemExit(0 if ok else 1)
+PY
+}
+
+closed_out=$TMP/closed-console
+if bash "$ROOT/qualification/adapters/r1-canary.sh" --preflight --out "$closed_out" 1>&- 2>/dev/null; then
+    :
+fi
+if report_result "$closed_out"; then
+    echo "PASS: a closed console cannot suppress the durable result"; pass=$((pass + 1))
+else
+    echo "FAIL: closed console lost the result or its verdicts" >&2; fail=$((fail + 1))
+fi
+
+piped_out=$TMP/broken-pipe
+if bash "$ROOT/qualification/adapters/r1-canary.sh" --preflight --out "$piped_out" 2>/dev/null | true; then
+    :
+fi
+if report_result "$piped_out"; then
+    echo "PASS: a broken stdout pipe cannot suppress the durable result"; pass=$((pass + 1))
+else
+    echo "FAIL: broken pipe lost the result or its verdicts" >&2; fail=$((fail + 1))
+fi
+
+# Interrupted reporting: SIGTERM mid-run must still leave a complete result.
+mkdir -p "$TMP/fakebin"
+cat >"$TMP/fakebin/ip" <<'EOF'
+#!/bin/bash
+case "$*" in
+  "-4 route show default") printf 'default via 192.0.2.1 dev eth0 proto dhcp\n' ;;
+  "-6 route show default") printf 'default via fe80::1 dev eth0 proto ra\n' ;;
+  "-6 -o addr show dev eth0 scope global") printf '2: eth0    inet6 2001:db8:1::5/64 scope global\n' ;;
+  *) exit 9 ;;
+esac
+EOF
+cat >"$TMP/fakebin/ssh" <<'EOF'
+#!/bin/bash
+exec sleep 30
+EOF
+chmod +x "$TMP/fakebin/ip" "$TMP/fakebin/ssh"
+interrupted_out=$TMP/interrupted
+timeout -s TERM 2 env \
+    PATH="$TMP/fakebin:$PATH" \
+    SADR_QUAL_ROUTER=admin@router.invalid \
+    SADR_QUAL_DEVICE_FINGERPRINT="$(printf 'a%.0s' $(seq 1 64))" \
+    SADR_QUAL_KNOWN_HOSTS="$TMP/known_hosts" \
+    bash "$ROOT/qualification/adapters/r1-canary.sh" --preflight --out "$interrupted_out" \
+    >/dev/null 2>&1 || true
+interrupted_kind=$(python3 - "$interrupted_out/adapter-result.json" <<'PY' 2>/dev/null || echo missing
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+except Exception:
+    print("missing")
+    raise SystemExit(0)
+o = d.get("orchestration", {})
+if o.get("interrupted") is True and o.get("signal") == "15" and d.get("status") == "fail":
+    print("ok")
+else:
+    print("bad")
+PY
+)
+if [ "$interrupted_kind" = "ok" ]; then
+    echo "PASS: an interrupted run still reports experiment, orchestration and cleanup separately"
+    pass=$((pass + 1))
+else
+    echo "FAIL: interrupted reporting ($interrupted_kind)" >&2; fail=$((fail + 1))
+fi
+
 echo "cleanup tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
