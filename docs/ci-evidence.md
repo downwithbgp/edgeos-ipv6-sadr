@@ -203,8 +203,13 @@ recorded as not executed.
 
 | Trigger | Run | Result |
 |---|---|---|
-| push `feat/v0.1.0` (`51cb005`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46169495347> | success: `lint-and-unit`, `netns`, `package` |
-| pull request #1 (`51cb005`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46169500194> | success: `lint-and-unit`, `netns`, `package` |
+| push `feat/v0.1.0` (`51cb005`, code head) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46169495347> | success: `lint-and-unit`, `netns`, `package` |
+| pull request #1 (`51cb005`, code head) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46169500194> | success: `lint-and-unit`, `netns`, `package` |
+| push `feat/v0.1.0` (`b4c72ea`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46170004470> | success: `lint-and-unit`, `netns`, `package` |
+| pull request #1 (`b4c72ea`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46170010675> | success: `lint-and-unit`, `netns`, `package` |
+
+Commits after `b4c72ea` in this phase are documentation only and do not change the executable
+binding, so the CI evidence above covers the code head that R2's authorization would bind.
 
 Local evidence for `51cb005`: `make test` green (unit 642 assertions; qualification cleanup 33/0,
 r2 29/0, identity 14/0, manifest 4/4), `make lint` clean, shellcheck clean, documentation-address
