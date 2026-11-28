@@ -41,7 +41,7 @@ Code head at the end of Phase VI-E: `d26a11b`, plus this document's commit.
 | Commit | Contents |
 |---|---|
 | `9d58640` | R1 closure from retained evidence (docs) |
-| `d89e21b` | Harness result handling: durable results, SIGPIPE-safe, separate verdicts, per-phase counters, 4 regression tests |
+| `d89e21b` | Harness result handling: durable results, SIGPIPE-safe, separate verdicts, per-phase counters, 5 regression tests |
 | `2bdd924` | R2 narrowed and implemented: `r2-canary.sh`, `r2-install.sh`, `r2-cleanup.sh`, `probes.sh`, 22/0 tests, manifest re-bound |
 | `d26a11b` | R2 execution gate report (not executed) |
 | `e26a4b9` | Compatibility failure-scenario review and refined request C |

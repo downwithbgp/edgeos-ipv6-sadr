@@ -147,8 +147,10 @@ r2_timing_model() { # prints "<seconds> <breakdown>"
 }
 r2_timing_model_text() { r2_timing_model; }
 
-# timing_window: the model plus the recovery margin must fit the authorized
-# production mutation window. Refuse before any mutation if it does not.
+# timing_window: the model plus the recovery margin must fit the window the
+# router actually enforces, which is DEADLINE (= MAXDUR - 30), not MAXDUR: the
+# device timer is armed with --on-active=$DEADLINE and cleans up when it fires.
+# Refuse before any mutation if the sequence does not fit.
 timing_window() { r2_timing_model | awk '{print $1;}'; }
 timing_required() { printf '%s\n' "$(( $(timing_window) + RECOVERY_MARGIN ))"; }
 
@@ -1065,7 +1067,7 @@ safe_runtime_dir_remove() {
 
 teardown_device() {
     [ "$DEVICE_CLEANED" -eq 1 ] && return 0
-    local rc=0 timer_out timer_rc cleanup_rc=0 test_rc
+    local rc=0 timer_out timer_rc cleanup_rc=0
     case "$RUNDIR" in
         /run/sadr-r2-[0-9]*-[0-9]*) ;;
         *)
@@ -1076,55 +1078,78 @@ teardown_device() {
             return 1
             ;;
     esac
-    stage_enter device_teardown "timer teardown and runtime-directory cleanup"
-    if [ "$TIMER_ARMED" -eq 1 ]; then
-        timer_out=$(rsudo_err "systemctl stop sadr-r2-cleanup.timer" 2>&1) || timer_rc=$?
-        timer_rc=${timer_rc:-0}
-        if [ "$timer_rc" -eq 0 ]; then
-            TIMER_TEARDOWN_STATUS=pass
-            TIMER_TEARDOWN_DETAIL="timer stopped"
+    stage_enter device_teardown "rule cleanup, then timer and runtime-directory teardown"
+
+    # Rules first, while the cleanup script and the armed timer still exist. If
+    # this runs after the runtime directory is removed, the fallback has nothing
+    # to execute and a failed run would leave the owned objects installed.
+    if [ "$RULE_ABSENT" -ne 1 ]; then
+        local out cleanup_rc=0
+        out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || cleanup_rc=$?
+        say "teardown cleanup: rc=$cleanup_rc $out"
+        if device_snapshot; then
+            if [ "$(count_at "$LOOKUP_PREF")" -eq 0 ] && [ "$(count_at "$TERMINAL_PREF")" -eq 0 ] &&
+                ! printf '%s\n' "$TABLE_NOW" | grep -qv '^$'; then
+                RULE_ABSENT=1
+                RULE_DELETED=1
+                RULE_CLEANUP_DETAIL="all owned objects verified absent (teardown cleanup rc=$cleanup_rc)"
+            else
+                RULE_CLEANUP_DETAIL="owned objects remain after the teardown cleanup (rc=$cleanup_rc)"
+                rc=1
+            fi
         else
-            TIMER_TEARDOWN_STATUS=fail
-            TIMER_TEARDOWN_DETAIL="systemctl stop rc=$timer_rc: $timer_out"
+            RULE_CLEANUP_DETAIL="state read failed after the teardown cleanup"
             rc=1
         fi
-        local state
-        state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
-        if [ "$state" = "active" ]; then
+    fi
+
+    # The timer is the independent recovery path: it is stopped only once the
+    # owned rules are verifiably gone, never before.
+    if [ "$TIMER_ARMED" -eq 1 ]; then
+        if [ "$RULE_ABSENT" -ne 1 ]; then
             TIMER_TEARDOWN_STATUS=fail
-            TIMER_TEARDOWN_DETAIL="timer still active"
+            TIMER_TEARDOWN_DETAIL="timer left armed: owned rules are not verified absent"
             rc=1
+        else
+            timer_out=$(rsudo_err "systemctl stop sadr-r2-cleanup.timer" 2>&1) || timer_rc=$?
+            timer_rc=${timer_rc:-0}
+            if [ "$timer_rc" -eq 0 ]; then
+                TIMER_TEARDOWN_STATUS=pass
+                TIMER_TEARDOWN_DETAIL="timer stopped"
+            else
+                TIMER_TEARDOWN_STATUS=fail
+                TIMER_TEARDOWN_DETAIL="systemctl stop rc=$timer_rc: $timer_out"
+                rc=1
+            fi
+            local state
+            state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
+            if [ "$state" = "active" ]; then
+                TIMER_TEARDOWN_STATUS=fail
+                TIMER_TEARDOWN_DETAIL="timer still active"
+                rc=1
+            fi
         fi
     else
         TIMER_TEARDOWN_STATUS=not_needed
         TIMER_TEARDOWN_DETAIL="no timer was armed"
     fi
-    rsudo "sh '$RUNDIR/r2-cleanup.sh' --runtime-dir '$RUNDIR'" >/dev/null 2>&1 || cleanup_rc=$?
-    if [ "$cleanup_rc" -ne 0 ]; then
-        safe_runtime_dir_remove || cleanup_rc=$?
-    fi
-    if rsudo "test -e '$RUNDIR'" >/dev/null 2>&1; then
+
+    if [ "$RULE_ABSENT" -ne 1 ]; then
         RUNDIR_CLEANUP_STATUS=fail
-        RUNDIR_CLEANUP_DETAIL="runtime directory $RUNDIR still present"
+        RUNDIR_CLEANUP_DETAIL="runtime directory retained: the cleanup script is the recovery path while owned rules remain"
         rc=1
     else
-        RUNDIR_CLEANUP_STATUS=pass
-        RUNDIR_CLEANUP_DETAIL="runtime directory $RUNDIR absent"
-    fi
-    if [ "$RULE_ABSENT" -ne 1 ]; then
-        local out
-        out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || true
-        test_rc=$?
-        : "$out" "$test_rc"
-        device_snapshot || { rc=1; RULE_CLEANUP_DETAIL="state read failed"; }
-        if [ "$(count_at "$LOOKUP_PREF")" -eq 0 ] && [ "$(count_at "$TERMINAL_PREF")" -eq 0 ] &&
-            ! printf '%s\n' "$TABLE_NOW" | grep -qv '^$'; then
-            RULE_ABSENT=1
-            RULE_DELETED=1
-            RULE_CLEANUP_DETAIL="all owned objects absent (fallback cleanup)"
-        else
-            RULE_CLEANUP_DETAIL="fallback cleanup left owned objects"
+        rsudo "sh '$RUNDIR/r2-cleanup.sh' --runtime-dir '$RUNDIR'" >/dev/null 2>&1 || cleanup_rc=$?
+        if [ "$cleanup_rc" -ne 0 ]; then
+            safe_runtime_dir_remove || cleanup_rc=$?
+        fi
+        if rsudo "test -e '$RUNDIR'" >/dev/null 2>&1; then
+            RUNDIR_CLEANUP_STATUS=fail
+            RUNDIR_CLEANUP_DETAIL="runtime directory $RUNDIR still present"
             rc=1
+        else
+            RUNDIR_CLEANUP_STATUS=pass
+            RUNDIR_CLEANUP_DETAIL="runtime directory $RUNDIR absent"
         fi
     fi
     if [ "$rc" -eq 0 ]; then
@@ -1157,8 +1182,10 @@ verify_invariants() { # label class
         fail "$class" "$label: memory below the floor after the run"
     fi
     say "invariants $label: memory available before=$MEM_AVAIL_BEFORE after=$mem_avail_after"
-    local proto194
-    proto194=$(rssh "ip -6 route show table all" | grep -c 'proto 194' || true)
+    local proto194 all_routes
+    all_routes=$(rssh "ip -6 route show table all") ||
+        fail "$class" "$label: full route table read failed during invariants"
+    proto194=$(printf '%s\n' "$all_routes" | grep -c 'proto 194' || true)
     [ "$proto194" -eq 0 ] || fail "$class" "$label: $proto194 owned proto 194 route(s) remain"
     if printf '%s\n' "$rules_after" | grep -Fq "$SELECTOR"; then
         fail "$class" "$label: a rule for the synthetic source remains"
@@ -1294,7 +1321,7 @@ status = env("RESULT_STATUS", "fail")
 if status not in ("pass", "fail"):
     status = "fail"
 result = {
-    "schema": 1,
+    "schema": 2,
     "experiment": "R2",
     "mode": env("RESULT_MODE", "unknown"),
     "status": status,
@@ -1338,7 +1365,7 @@ result = {
             "e3_capture": env("RESULT_E3_PCAP_PID"),
         },
     },
-    "experiment_verdict": {"status": env("RESULT_EXPERIMENT_STATUS", "unknown")},
+    "experiment": {"status": env("RESULT_EXPERIMENT_STATUS", "unknown")},
     "orchestration": {"status": env("RESULT_ORCH_STATUS", "unknown"),
                       "exit_status": env_int("RESULT_ORCH_EXIT"),
                       "signal": env("RESULT_ORCH_SIGNAL"),
@@ -1472,6 +1499,8 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 131' QUIT
 
 # ---- authorization and input validation ------------------------------------
 if [ -z "$ROUTER" ] || [ -z "$FINGERPRINT" ]; then
@@ -1563,8 +1592,8 @@ required_budget=$((DEADLINE + 2 * $(phase_seconds) + 30))
 # than compressing safety checks to meet the deadline.
 if [ "$MODE" = "execute" ] || [ "$MODE" = "baseline" ]; then
     timing_need=$(timing_required)
-    if [ "$MAXDUR" -lt "$timing_need" ]; then
-        fail harness "the R2 sequence needs ${timing_need}s (model $(timing_window)s + ${RECOVERY_MARGIN}s recovery margin) but the window is ${MAXDUR}s; return a duration or experiment-splitting request"
+    if [ "$DEADLINE" -lt "$timing_need" ]; then
+        fail harness "the R2 sequence needs ${timing_need}s (model $(timing_window)s + ${RECOVERY_MARGIN}s recovery margin) but the router-enforced window is ${DEADLINE}s (MAXDUR ${MAXDUR}s minus the 30s cleanup reserve); return a duration or experiment-splitting request"
     fi
 fi
 

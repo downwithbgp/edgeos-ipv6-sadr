@@ -190,7 +190,7 @@ run_install guard "$future"
 run_install unicast "$future"
 run_install lookup "$future"
 if run_cleanup; then ok "cleanup removes a fully installed set"; else bad "cleanup failed on a full set"; fi
-if [ -s "$TMP/rules" ] && [ -z "$(awk -F'\t' -v a="$LOOKUP" -v b="$TERM" '$1 == a || $1 == b' "$TMP/rules")" ]; then
+if [ -s "$TMP/rules" ] && [ -z "$(awk -F'\t' -v a="$LOOKUP:" -v b="$TERM:" '$1 == a || $1 == b' "$TMP/rules")" ]; then
     ok "cleanup deleted both owned rules and left the foreign rule"
 else
     bad "cleanup rules state: $(cat "$TMP/rules")"
@@ -291,7 +291,7 @@ for stop_after in 1 2 3 4; do
         [ "$n" -ge "$stop_after" ] && break
     done
     if run_cleanup; then
-        if awk -F'\t' -v a="$LOOKUP" -v b="$TERM" '$1 == a || $1 == b' "$TMP/rules" | grep -q .; then
+        if awk -F'\t' -v a="$LOOKUP:" -v b="$TERM:" '$1 == a || $1 == b' "$TMP/rules" | grep -q .; then
             bad "cleanup after interruption at step $stop_after left an owned rule"
         elif grep -q "^$DEST \|^unreachable default" "$TMP/routes"; then
             bad "cleanup after interruption at step $stop_after left an owned route"
@@ -302,6 +302,69 @@ for stop_after in 1 2 3 4; do
         bad "cleanup failed after an interruption at mutation $stop_after"
     fi
 done
+
+# ---- the terminal guard is never removed while the provider lookup remains ---
+# This is the headline safety property of the staged sequence: if the lookup
+# cannot be deleted (foreign rule at the owned priority), the terminal rule must
+# survive, or a lookup selecting the provider table would be left unprotected.
+reset_state
+fresh_rundir
+run_install terminal "$future"
+run_install guard "$future"
+run_install unicast "$future"
+printf '%s:\tfrom 2001:db8:9::dead unreachable\n' "$LOOKUP" >>"$TMP/rules"
+lookup_was_foreign=1
+if run_cleanup; then
+    bad "cleanup reported success while the lookup rule could not be deleted"
+else
+    ok "cleanup reports failure when the lookup rule cannot be deleted"
+fi
+if awk -F'\t' -v t="$TERM:" '$1 == t' "$TMP/rules" | grep -q .; then
+    ok "cleanup retains the terminal guard while the provider lookup remains"
+else
+    bad "cleanup removed the terminal guard while the provider lookup remained"
+fi
+if grep -q "from 2001:db8:9::dead unreachable" "$TMP/rules"; then
+    ok "cleanup preserves the foreign lookup rule that blocked the deletion"
+else
+    bad "cleanup deleted the foreign lookup rule"
+fi
+: "$lookup_was_foreign"
+
+# ---- single-object withdrawal leaves the install window open -----------------
+# Stages C and D withdraw one route each and stage E must still be able to
+# install. If --step closed the window, every authorized run would fail at E.
+reset_state
+fresh_rundir
+run_install terminal "$future"
+run_install guard "$future"
+run_install unicast "$future"
+run_install lookup "$future"
+step_ok=1
+FAKE_RULES="$TMP/rules" FAKE_ROUTES="$TMP/routes" SADR_IP_BIN="$TMP/fake-ip" \
+    bash "$ROOT/qualification/adapters/r2-cleanup.sh" --step unicast \
+    "$SEL" "$LOOKUP" "$TERM" "$TABLE" "$DEST" "$VIA" "$DEV" "$TMP/log" "$RUNDIR" || step_ok=0
+if [ "$step_ok" -eq 1 ] && [ ! -e "$RUNDIR/closed" ]; then
+    ok "--step withdrawal removes one object without closing the install window"
+else
+    bad "--step withdrawal closed the install window (stage E would fail)"
+fi
+if grep -q "^$DEST " "$TMP/routes"; then
+    bad "--step unicast left the owned unicast route installed"
+else
+    ok "--step unicast removed exactly the owned unicast route"
+fi
+if awk -F'\t' -v a="$LOOKUP:" -v b="$TERM:" '$1 == a || $1 == b' "$TMP/rules" | grep -q . &&
+    grep -qx 'unreachable default metric 4096 proto 194' "$TMP/routes"; then
+    ok "--step unicast retained the lookup rule, the terminal rule and the table guard"
+else
+    bad "--step unicast disturbed the other owned objects"
+fi
+if run_install unicast "$future"; then
+    ok "the install window remains open after a --step withdrawal (stage E can restore)"
+else
+    bad "install refused after a --step withdrawal; stage E cannot restore"
+fi
 
 echo "r2 tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

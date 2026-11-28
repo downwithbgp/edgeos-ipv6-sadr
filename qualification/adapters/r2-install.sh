@@ -88,14 +88,18 @@ verify_route() {
         log "install $vr_label: table $TABLE read failed after add"
         exit 7
     }
-    printf '%s\n' "$vr_routes" | grep -q "$vr_form" || {
+    vr_line=$(printf '%s\n' "$vr_routes" | grep "$vr_form" || true)
+    if [ -z "$vr_line" ]; then
         log "install $vr_label: the target does not render '$vr_form' (table $TABLE)"
         exit 7
-    }
-    printf '%s\n' "$vr_routes" | grep -q 'proto 194' || {
-        log "install $vr_label: the target did not retain proto 194 (table $TABLE)"
+    fi
+    # The marker must be on the object we just added. A separate read of the
+    # whole table would be satisfied by an earlier owned route and would accept
+    # a target that silently dropped proto 194 from this one.
+    if ! printf '%s\n' "$vr_line" | grep -q 'proto 194'; then
+        log "install $vr_label: the target did not retain proto 194 on '$vr_line'"
         exit 7
-    }
+    fi
     log "install $vr_label: verified in table $TABLE"
 }
 

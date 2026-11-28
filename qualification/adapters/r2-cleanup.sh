@@ -103,12 +103,16 @@ RUNDIR=${9:-}
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG"; }
 
-# Close the device-local window under the same lock the installer uses, so no
-# mutation can be added after the cleanup boundary.
+# Take the same lock the installer uses so a withdrawal cannot interleave with
+# an install. Only the *full* cleanup closes the device-local window: a
+# single-object withdrawal (--step) is part of the staged experiment, and
+# closing the window there would block the later restoration stages.
 if [ -n "$RUNDIR" ]; then
     exec 9>"$RUNDIR/lock" || { log "cleanup: cannot open lock"; exit 2; }
     flock -w 10 9 || { log "cleanup: lock timeout"; exit 7; }
-    : >"$RUNDIR/closed" || { log "cleanup: cannot close the window"; exit 2; }
+    if [ -z "$STEP_ONLY" ]; then
+        : >"$RUNDIR/closed" || { log "cleanup: cannot close the window"; exit 2; }
+    fi
 fi
 
 # ---- RPDB rules -------------------------------------------------------------
@@ -205,9 +209,10 @@ delete_unicast_route() {
     }
     ur_owned=0
     ur_foreign=0
+    ur_want=$(norm_prefix "$DEST")
     while IFS= read -r ur_line; do
         [ -n "$ur_line" ] || continue
-        [ "${ur_line%% *}" = "$DEST" ] || continue
+        [ "$(norm_prefix "${ur_line%% *}")" = "$ur_want" ] || continue
         ur_words=$(printf ' %s ' "$ur_line" | tr -s ' ')
         if has_words "$ur_words" " via $VIA " &&
             has_words "$ur_words" " dev $DEV " &&
@@ -227,6 +232,8 @@ EOF
         log "unicast: $DEST absent from table $TABLE"
         return 0
     fi
+    # Delete with the configured prefix: `ip route del` matches it whether the
+    # target renders the host route bare or with /128.
     if ! "$IP" -6 route del "$DEST" table "$TABLE" 2>>"$LOG"; then
         if ! prefix_present; then
             log "unicast: $DEST already deleted by a concurrent cleanup"
@@ -294,7 +301,7 @@ EOF
 
 # ---- ordered deletion -------------------------------------------------------
 # Continue after an individual failure so cleanup removes as much as it safely
-# can; the worst return code is reported.
+# can; the last failing step's code is what the caller receives.
 #
 # The terminal guard is removed last AND only after the provider lookup is
 # verifiably absent. Deleting it while a lookup that selects the provider table

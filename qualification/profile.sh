@@ -148,7 +148,12 @@ if status not in ("pass", "fail"):
     print(f"adapter result status {status!r} is invalid", file=sys.stderr)
     raise SystemExit(2)
 failure = d.get("failure") or {}
+orch = d.get("orchestration") or {}
+exp = d.get("experiment") or {}
 summary = (f"status={status} mode={d.get('mode')} "
+           f"experiment={exp.get('status') or '-'} "
+           f"orchestration={orch.get('status') or '-'}"
+           f"{'/signal=' + str(orch.get('signal')) if orch.get('signal') else ''} "
            f"boundary={d.get('mutation_boundary_crossed')} "
            f"boundary_utc={d.get('mutation_boundary_utc') or '-'}")
 if failure:
@@ -542,7 +547,7 @@ fi
 export SADR_QUAL_CONFIG_FILE="$CONFIG"
 MUTATION_STARTED=1
 RESULT_FILE_MODE=0
-case "$(basename "$ADAPTER")" in r1-canary.sh) RESULT_FILE_MODE=1 ;; esac
+case "$(basename "$ADAPTER")" in r1-canary.sh|r2-canary.sh) RESULT_FILE_MODE=1 ;; esac
 if [ "${SADR_QUAL_REQUIRE_RESULT_FILE:-0}" = "1" ]; then
     RESULT_FILE_MODE=1
 fi

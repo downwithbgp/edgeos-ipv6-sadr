@@ -57,11 +57,11 @@ re-reads it before mutating:
 ```
 529  my $acc = $self->acceleration_state();   # validation
 ...
-566  my $self->apply_ops(\@pre);              # mutation, no re-check
+565  my $self->apply_ops(\@pre);              # mutation, no re-check
 ```
 
 The re-read immediately before mutation covers the *desired configuration generation* (lines
-551-557), not acceleration. A HWNAT enable landing between line 529 and line 566 therefore installs
+551-557), not acceleration. A HWNAT enable landing between line 529 and line 565 therefore installs
 policies with acceleration active.
 
 Mitigation already present: `_health_after_apply` re-detects and records the state, so the run

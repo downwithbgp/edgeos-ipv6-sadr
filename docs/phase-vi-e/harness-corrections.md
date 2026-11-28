@@ -78,7 +78,7 @@ the structured result records.
 
 ## 2. Regression evidence
 
-`test/qualification/test-cleanup.sh` gained four off-device tests:
+`test/qualification/test-cleanup.sh` gained five off-device tests:
 
 | Test | Proves |
 |---|---|
