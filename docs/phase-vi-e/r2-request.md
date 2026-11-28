@@ -93,6 +93,12 @@ The adapter refuses before any mutation if the model plus the margin does not fi
 window, and returns a duration or splitting request instead of compressing checks. The device-local
 `systemd-run` timer remains the independent enforcement of the mutation window on the router.
 
+**Phase VI-G execution window:** the maintainer's Phase VI-G decision raises this execution's
+maximum window to 180 s: a 150 s device watchdog horizon measured from the mutation boundary plus
+the 30 s controller reserve. The measured model (73.5 s + 15 s = 88.5 s) fits the 150 s horizon.
+The 120 s figures above are the historical Phase VI-E request and are superseded for this execution
+only.
+
 ## 6. Containment and cleanup
 
 `qualification/adapters/r2-cleanup.sh` owns every exact R2 object and is the timer target:

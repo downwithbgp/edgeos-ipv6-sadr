@@ -122,12 +122,15 @@ trap '' PIPE
 #
 # Window relationship, resolved explicitly so the margin is neither doubled nor
 # omitted:
-#   MAXDUR            120 s  approved production mutation window (authorization)
-#   DEADLINE = MAXDUR-30 = 90 s  device timer (--on-active), i.e. the enforced
-#                              experiment window; the 30 s difference is the
+#   MAXDUR            180 s  Phase VI-G production mutation window (authorization)
+#   DEADLINE = MAXDUR-30 = 150 s  device watchdog horizon measured from the
+#                              mutation boundary; the 30 s difference is the
 #                              post-timer controller reserve, not a margin
 #   RECOVERY_MARGIN    15 s  must fit INSIDE DEADLINE
-# The gate below therefore requires model + margin <= DEADLINE.
+# The gate below therefore requires model + margin <= DEADLINE. The timer is
+# armed after deployment with the remaining time to DEADLINE_EPOCH (minus a
+# 2 s scheduling allowance), so recovery starts no later than DEADLINE after
+# the boundary even though the timer is armed later.
 ROUND_TRIP_SECONDS=${SADR_QUAL_ROUND_TRIP_SECONDS:-1.4}
 RECOVERY_MARGIN=${SADR_QUAL_RECOVERY_MARGIN:-15}
 BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-25}
@@ -229,6 +232,7 @@ DEADLINE_EPOCH=0
 TIMER_ARMED=0
 BOUNDARY=0
 BOUNDARY_UTC=""
+BOUNDARY_EPOCH=0
 DEVICE_CLEANED=0
 DEVICE_CLEANUP_STATUS=not_attempted
 DEVICE_CLEANUP_DETAIL=""
@@ -859,14 +863,17 @@ withdraw_step() { # family (unicast|guard)
 }
 
 arm_timer() {
-    local arm_out state
-    arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$DEADLINE --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
+    local arm_out state now left
+    now=$(date -u +%s)
+    left=$((DEADLINE_EPOCH - now - 2))
+    [ "$left" -ge 60 ] || fail device_mutation "only ${left}s remain to the device deadline; refusing to arm recovery"
+    arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
         fail device_mutation "device timer could not be armed: $arm_out"
     TIMER_ARMED=1
     state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
     [ "$state" = "active" ] || fail device_mutation "device cleanup timer is not active ($state)"
     TIMER_ACCURACY=$(rssh "systemctl show sadr-r2-cleanup.timer -p AccuracyUSec" 2>/dev/null | cut -d= -f2 || true)
-    say "timer active accuracy=$TIMER_ACCURACY deadline=${DEADLINE}s"
+    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s deadline=$DEADLINE_UTC"
 }
 
 # ---- Stage B: provider-table selection --------------------------------------
@@ -1635,7 +1642,6 @@ if [ "$MODE" = "execute" ]; then
     [ "$DEADLINE" -ge 60 ] || fail harness "authorization window too small for a cleanup margin"
     if [ $((remaining - 15)) -lt "$DEADLINE" ]; then DEADLINE=$((remaining - 15)); fi
     [ "$DEADLINE" -ge 60 ] || fail harness "remaining authorization window too small"
-    DEADLINE_EPOCH=$((now + DEADLINE))
 else
     DEADLINE=$MAXDUR
 fi
@@ -1672,11 +1678,14 @@ execute_stages() {
     stage_enter boundary "production mutation boundary"
     BOUNDARY=1
     BOUNDARY_UTC=$(utc)
-    printf '{"crossed_utc":"%s","test_id":"%s","selector":"%s","lookup_pref":%s,"terminal_pref":%s,"table":%s}\n' \
-        "$BOUNDARY_UTC" "$TEST_ID" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" \
+    BOUNDARY_EPOCH=$(date -u +%s)
+    DEADLINE_EPOCH=$((BOUNDARY_EPOCH + DEADLINE))
+    DEADLINE_UTC=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"crossed_utc":"%s","deadline_utc":"%s","deadline_epoch":%s,"test_id":"%s","selector":"%s","lookup_pref":%s,"terminal_pref":%s,"table":%s}\n' \
+        "$BOUNDARY_UTC" "$DEADLINE_UTC" "$DEADLINE_EPOCH" "$TEST_ID" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" \
         >"$OUT/mutation-boundary.json.tmp"
     mv "$OUT/mutation-boundary.json.tmp" "$OUT/mutation-boundary.json"
-    stage_done boundary pass "authorization consumed at $BOUNDARY_UTC; deployment begins"
+    stage_done boundary pass "authorization consumed at $BOUNDARY_UTC; device deadline $DEADLINE_UTC; deployment begins"
     deploy_runtime
     arm_timer
     stage_b

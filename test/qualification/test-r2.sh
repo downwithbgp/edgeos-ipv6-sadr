@@ -366,17 +366,75 @@ else
     bad "install refused after a --step withdrawal; stage E cannot restore"
 fi
 
+# ---- behavioral model of the rsudo privilege scope ---------------------------
+# Models `ssh host "sudo -n <cmd>"`: sudo elevates only the first command; the
+# rest of an && chain runs unprivileged. The Phase VI-F deploy did exactly
+# this: the install succeeded, then the chained sha256sum ran as ubnt against
+# the root-only runtime directory. The fixed form runs the whole chain in one
+# privileged sh -c.
+privdir="$TMP/privdir"
+privbin="$TMP/privbin"
+rm -rf "$privdir" "$privbin"
+mkdir -p "$privdir" "$privbin"
+chmod 700 "$privdir"
+cat >"$privbin/install" <<'EOF'
+#!/bin/bash
+[ "${PRIV:-0}" = 1 ] || { echo "install: permission denied" >&2; exit 1; }
+src=${@: -2:1}; dst=${@: -1}
+cp "$src" "$dst"
+EOF
+cat >"$privbin/sha256sum" <<'EOF'
+#!/bin/bash
+[ "${PRIV:-0}" = 1 ] || { echo "sha256sum: cannot open: Permission denied" >&2; exit 1; }
+exec /usr/bin/sha256sum "$@"
+EOF
+chmod +x "$privbin/install" "$privbin/sha256sum"
+remote_like() { # emulate the remote shell of: ssh host "$1"
+    PATH="$privbin:$PATH" REMOTE_CMD="$1" bash -c '
+        sudo() { if [ "${1:-}" = "-n" ]; then shift; fi; PRIV=1 "$@"; }
+        eval "$REMOTE_CMD"
+    '
+}
+staging_old="$TMP/staging-old.sh"
+printf '#!/bin/sh\ntrue\n' >"$staging_old"
+if remote_like "sudo -n install -m 0755 -o root -g root '$staging_old' '$privdir/installed-old.sh' && rm -f '$staging_old' && sha256sum '$privdir/installed-old.sh'" >/dev/null 2>&1; then
+    bad "the old compound install/hash chain unexpectedly succeeded"
+else
+    ok "the old compound install/hash chain fails without a privileged shell"
+fi
+staging_new="$TMP/staging-new.sh"
+printf '#!/bin/sh\ntrue\n' >"$staging_new"
+if remote_like "sudo -n sh -c 'install -m 0755 -o root -g root \"$staging_new\" \"$privdir/installed-new.sh\" && rm -f \"$staging_new\" && sha256sum \"$privdir/installed-new.sh\"'" >/dev/null 2>&1; then
+    ok "the single privileged shell installs and hashes the file"
+else
+    bad "the single privileged shell did not install/hash the file"
+fi
+
 # ---- transfer must install and hash in one privileged shell ------------------
 # rsudo() prefixes only the first command with sudo. A bare install && rm &&
 # sha256sum chain therefore ran the hash read as the unprivileged user and
 # failed on the root-only 0700 runtime directory (the Phase VI-F deploy
 # failure). The whole chain must be one `sh -c` under the single sudo.
-# This is a structural tripwire, not a behavioral test: it catches the known
-# text pattern, not the same class elsewhere.
+# This structural tripwire also pins the exact adapter text; the behavioral
+# model above exercises the privilege scope itself.
 if grep -Fq "rsudo_err \"sh -c 'install" "$ROOT/qualification/adapters/r2-canary.sh"; then
     ok "transfer installs and hashes inside one privileged shell"
 else
     bad "transfer hash read is not inside the privileged shell (rsudo sudo scope)"
+fi
+
+# ---- watchdog horizon is anchored at the mutation boundary -------------------
+# Phase VI-G authorizes 180 s with a 150 s watchdog horizon from the boundary
+# and the final 30 s reserve. Arming --on-active=$DEADLINE after deployment
+# would fire late; the timer must use the remaining time to the boundary
+# deadline, with a 2 s scheduling allowance.
+# shellcheck disable=SC2016 # these are literal shell patterns being matched
+if grep -Fq 'DEADLINE_EPOCH=$((BOUNDARY_EPOCH + DEADLINE))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'left=$((DEADLINE_EPOCH - now - 2))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq -- '--on-active=$left' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "the device watchdog is anchored to the mutation-boundary deadline"
+else
+    bad "the device watchdog is not boundary-anchored"
 fi
 
 echo "r2 tests: pass=$pass fail=$fail"

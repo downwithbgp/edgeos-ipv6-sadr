@@ -27,7 +27,7 @@ MAXDUR=0
 CLEANUP_TIMEOUT=30
 MUTATION_STARTED=0
 CLEANED=0
-SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o UserKnownHostsFile="${SADR_QUAL_KNOWN_HOSTS:-$HOME/.ssh/known_hosts}" -i "${SADR_QUAL_SSH_KEY:-$HOME/.ssh/id_ed25519}")
+SSH_OPTS=(-q -o BatchMode=yes -o ConnectTimeout=6 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="${SADR_QUAL_KNOWN_HOSTS:-$HOME/.ssh/known_hosts}" -i "${SADR_QUAL_SSH_KEY:-$HOME/.ssh/id_ed25519}")
 MANIFEST="$ROOT/docs/r1-execution-manifest.json"
 MANIFEST_SHA=""
 
