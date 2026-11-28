@@ -192,3 +192,38 @@ recorded in the phase documents. R1 dataplane: A1 20/20 + 10/10, B 0/20 + 10/10,
 20; rule/timer/runtime/controller cleanup pass; the adapter result reports fail only on external
 SIGPIPE (rc=141) after completion; acceleration UNKNOWN. PR #1 remains draft and unmerged; no
 release was published.
+
+## 13. Phase VI-E runs (R1 closure, R2 readiness, compatibility review)
+
+Phase VI-E closes R1 from the retained evidence, corrects the harness result handling, narrows and
+implements R2 off-device, reviews the acceleration compatibility boundary against the vendor source
+and refines request C. **No production mutation was performed:** R2 stopped at documented gate
+failures (no authorization record, no usable device credential, VI-D lab VXLAN absent) and is
+recorded as not executed.
+
+| Trigger | Run | Result |
+|---|---|---|
+| push `feat/v0.1.0` (`51cb005`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46169495347> | success: `lint-and-unit`, `netns`, `package` |
+| pull request #1 (`51cb005`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46169500194> | success: `lint-and-unit`, `netns`, `package` |
+
+Local evidence for `51cb005`: `make test` green (unit 642 assertions; qualification cleanup 33/0,
+r2 29/0, identity 14/0, manifest 4/4), `make lint` clean, shellcheck clean, documentation-address
+hygiene clean. The independent review of the branch found two blocking R2 defects (a `--step`
+withdrawal closing the device-local install window, and teardown removing the runtime directory and
+stopping the recovery timer before deleting the owned rules) plus six should-fix items; all were
+corrected in `51cb005` before the push, so no CI run ever exercised the defective sequence.
+
+Commits in the phase:
+
+| Commit | Contents |
+|---|---|
+| `9d58640` | R1 closure from the retained VI-D evidence |
+| `d89e21b` | Harness result handling: durable results, SIGPIPE-safe, separate verdicts, per-phase counters |
+| `2bdd924` | R2 narrowed and implemented off-device with 22 regression tests |
+| `d26a11b` | R2 execution gate report (not executed) |
+| `e26a4b9` | Compatibility failure-scenario review and refined request C |
+| `dcb6563` | Phase VI-E deliverable index and narrow R3 request |
+| `51cb005` | Independent-review corrections to the R2 sequence and the harness contract |
+
+Acceleration classification remains **UNKNOWN** for the lab-VXLAN path. G1d remains release-blocking.
+PR #1 remains draft and unmerged; no tag or release was published.
