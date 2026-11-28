@@ -240,7 +240,7 @@ LOCAL_CLEANED=0
 LOCAL_CLEANUP_STATUS=not_attempted
 LOCAL_CLEANUP_DETAIL=""
 RULE_DELETED=""
-RULE_ABSENT=""
+RULE_ABSENT=0
 RULE_CLEANUP_DETAIL=""
 TIMER_TEARDOWN_STATUS="not_attempted"
 TIMER_TEARDOWN_DETAIL=""
@@ -896,6 +896,9 @@ stage_b() {
     # Provider table: guard first, then the one scoped unicast route.
     install_step guard
     install_step unicast
+    # Activate the source-specific lookup before the source-specific route-get:
+    # the terminal rule installed above would otherwise reject the probe.
+    install_step lookup
     device_snapshot || fail device_mutation "state read failed after the provider routes"
     printf '%s\n' "$TABLE_NOW" | grep -q "proto 194" ||
         fail device_mutation "table $TABLE does not show proto 194 routes"
@@ -903,10 +906,6 @@ stage_b() {
         fail device_mutation "lookup does not resolve via the synthetic provider next hop: $ROUTEGET_NOW"
     printf '%s\n' "$ROUTEGET_NOW" | grep -q "table $TABLE" ||
         fail device_mutation "lookup does not name table $TABLE: $ROUTEGET_NOW"
-
-    # Activate the source-specific lookup.
-    install_step lookup
-    device_snapshot || fail device_mutation "state read failed after the lookup rule"
     [ "$(count_at "$LOOKUP_PREF")" -eq 1 ] || fail device_mutation "lookup rule not installed"
     [ "$(body_at "$LOOKUP_PREF")" = "from $SELECTOR lookup $TABLE" ] ||
         fail device_mutation "unexpected lookup rule body: $(body_at "$LOOKUP_PREF")"
@@ -1150,7 +1149,7 @@ teardown_device() {
     # Rules first, while the cleanup script and the armed timer still exist. If
     # this runs after the runtime directory is removed, the fallback has nothing
     # to execute and a failed run would leave the owned objects installed.
-    if [ "$RULE_ABSENT" -ne 1 ]; then
+    if [ "${RULE_ABSENT:-0}" -ne 1 ]; then
         local out cleanup_rc=0
         out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || cleanup_rc=$?
         say "teardown cleanup: rc=$cleanup_rc $out"
@@ -1173,7 +1172,7 @@ teardown_device() {
     # The timer is the independent recovery path: it is stopped only once the
     # owned rules are verifiably gone, never before.
     if [ "$TIMER_ARMED" -eq 1 ]; then
-        if [ "$RULE_ABSENT" -ne 1 ]; then
+        if [ "${RULE_ABSENT:-0}" -ne 1 ]; then
             TIMER_TEARDOWN_STATUS=fail
             TIMER_TEARDOWN_DETAIL="timer left armed: owned rules are not verified absent"
             rc=1
@@ -1201,7 +1200,7 @@ teardown_device() {
         TIMER_TEARDOWN_DETAIL="no timer was armed"
     fi
 
-    if [ "$RULE_ABSENT" -ne 1 ]; then
+    if [ "${RULE_ABSENT:-0}" -ne 1 ]; then
         RUNDIR_CLEANUP_STATUS=fail
         RUNDIR_CLEANUP_DETAIL="runtime directory retained: the cleanup script is the recovery path while owned rules remain"
         rc=1

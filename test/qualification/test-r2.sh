@@ -85,9 +85,9 @@ case "$*" in
     mv "$routes.tmp" "$routes"
     ;;
   "-6 route del "*" table "*)
-    pfx=$4
+    pfx=${4%/128}
     if [ "${FAKE_DEL_ROUTE_MODE:-ok}" = "fail" ]; then exit 2; fi
-    awk -v d="$pfx" '$1 != d' "$routes" >"$routes.tmp" && mv "$routes.tmp" "$routes"
+    awk -v d="$pfx" '{ p=$1; sub(/\/128$/, "", p); if (p != d) print }' "$routes" >"$routes.tmp" && mv "$routes.tmp" "$routes"
     ;;
   *) exit 9 ;;
 esac
@@ -408,6 +408,45 @@ if remote_like "sudo -n sh -c 'install -m 0755 -o root -g root \"$staging_new\" 
     ok "the single privileged shell installs and hashes the file"
 else
     bad "the single privileged shell did not install/hash the file"
+fi
+
+# ---- cleanup accepts the target's actual route rendering ---------------------
+# The target renders the table guard with `dev lo` and `error -148`, and the
+# host route bare. The cleanup must still delete both exact objects and leave
+# the protected rule untouched.
+reset_state
+fresh_rundir
+printf '%s via %s dev %s proto 194 metric 1024 pref medium\n' "${DEST%/128}" "$VIA" "$DEV" >>"$TMP/routes"
+printf 'unreachable default dev lo proto 194 metric 4096 error -148 pref medium\n' >>"$TMP/routes"
+if run_cleanup; then
+    if [ ! -s "$TMP/routes" ] && awk -F'\t' -v t="10410:" '$1 == t' "$TMP/rules" | grep -q .; then
+        ok "cleanup removes the target-rendered guard and bare host route, keeping the protected rule"
+    else
+        bad "cleanup left target-rendered objects or removed the protected rule"
+    fi
+else
+    bad "cleanup refused the target-rendered guard/host route"
+fi
+
+# ---- teardown state is initialized and defensive -----------------------------
+# An empty RULE_ABSENT made the integer tests fail, skipped the cleanup and
+# stopped the watchdog after stage B: the Phase VI-G false pass.
+# shellcheck disable=SC2016 # literal shell text matched in the adapter
+if grep -Fq 'RULE_ABSENT=0' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq '${RULE_ABSENT:-0}' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "the teardown state is initialized and defensively checked"
+else
+    bad "the teardown state is not initialized/defensive"
+fi
+
+# ---- stage B activates the lookup before the source-specific route-get -------
+stage_b_body=$(awk '/^stage_b\(\)/{f=1} f{print} f && /^}/{exit}' "$ROOT/qualification/adapters/r2-canary.sh")
+lookup_line=$(printf '%s\n' "$stage_b_body" | grep -n 'install_step lookup' | head -1 | cut -d: -f1)
+route_line=$(printf '%s\n' "$stage_b_body" | grep -n 'ROUTEGET_NOW.* via ' | head -1 | cut -d: -f1)
+if [ -n "$lookup_line" ] && [ -n "$route_line" ] && [ "$lookup_line" -lt "$route_line" ]; then
+    ok "the stage B lookup is active before the source-specific route-get"
+else
+    bad "stage B checks the source-specific route-get before activating the lookup"
 fi
 
 # ---- transfer must install and hash in one privileged shell ------------------
