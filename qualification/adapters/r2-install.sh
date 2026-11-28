@@ -1,0 +1,138 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Device-local, staged installation of the R2 provider-table experiment objects.
+#
+# Every step takes the same lock as the cleanup script, refuses to mutate after
+# cleanup closed the window or after the device-side deadline, adds exactly one
+# approved object, and verifies that the target rendered it as intended.
+#
+# The adapter drives the ordering. The safe order for first activation is:
+#   terminal -> guard -> unicast -> lookup
+# so the terminal RPDB guard exists before any lookup can steer traffic.
+#
+# Steps:
+#   terminal   from <S> unreachable pref <TERMINAL_PREF>
+#   guard      unreachable default metric 4096 proto 194 table <TABLE>
+#   unicast    <DEST> via <VIA> dev <DEV> metric 1024 proto 194 table <TABLE>
+#   lookup     from <S> lookup <TABLE> pref <LOOKUP_PREF>
+#
+# usage: r2-install.sh STEP SELECTOR LOOKUP_PREF TERMINAL_PREF TABLE DEST VIA DEV DEADLINE_EPOCH RUNDIR
+# exit:  0 added and verified; 2/3 lock failure; 4 window closed; 5 deadline
+#        expired; 6 add failed; 7 the target did not render the object as
+#        intended (including proto 194 not being retained); 8 unknown step
+set -u
+STEP=${1:?step required}
+SELECTOR=${2:?selector required}
+LOOKUP_PREF=${3:?lookup priority required}
+TERMINAL_PREF=${4:?terminal priority required}
+TABLE=${5:?provider table required}
+DEST=${6:-}
+VIA=${7:-}
+DEV=${8:-}
+DEADLINE=${9:?deadline epoch required}
+RUNDIR=${10:?runtime directory required}
+LOG="$RUNDIR/cleanup.log"
+LOCK="$RUNDIR/lock"
+CLOSED="$RUNDIR/closed"
+IP=${SADR_IP_BIN:-ip} # test seam for off-device tests
+
+log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG"; }
+
+exec 9>"$LOCK" || { log "install: cannot open lock"; exit 2; }
+flock -w 10 9 || { log "install: lock timeout"; exit 3; }
+if [ -e "$CLOSED" ]; then
+    log "install: cleanup already closed the window; refusing mutation"
+    exit 4
+fi
+now=$(date -u +%s)
+if [ "$now" -ge "$DEADLINE" ]; then
+    log "install: device deadline expired; refusing mutation"
+    exit 5
+fi
+
+# add_rule TUPLE PREF EXPECTED_BODY LABEL
+add_rule() {
+    ar_tuple=$1
+    ar_pref=$2
+    ar_want=$3
+    ar_label=$4
+    # shellcheck disable=SC2086 # the tuple is a deliberate multi-word form
+    if ! "$IP" -6 rule add $ar_tuple pref "$ar_pref" 2>>"$LOG"; then
+        log "install $ar_label: add failed"
+        exit 6
+    fi
+    ar_bodies=$("$IP" -6 rule show 2>>"$LOG") || {
+        log "install $ar_label: rule read failed after add"
+        exit 7
+    }
+    ar_count=$(printf '%s\n' "$ar_bodies" |
+        awk -F'\t' -v p="$ar_pref:" '$1 == p {n++} END {print n+0}')
+    if [ "$ar_count" -ne 1 ]; then
+        log "install $ar_label: expected exactly 1 rule at pref=$ar_pref, found $ar_count"
+        exit 7
+    fi
+    ar_body=$(printf '%s\n' "$ar_bodies" |
+        awk -F'\t' -v p="$ar_pref:" '$1 == p { body = $2; sub(/[[:space:]]+$/, "", body); print body }')
+    if [ "$ar_body" != "$ar_want" ]; then
+        log "install $ar_label: unexpected body at pref=$ar_pref (got '$ar_body', want '$ar_want')"
+        exit 7
+    fi
+    log "install $ar_label: added pref=$ar_pref body='$ar_body'"
+}
+
+# verify_route PROTO_FORM LABEL — the target must render the object as added.
+verify_route() {
+    vr_form=$1
+    vr_label=$2
+    vr_routes=$("$IP" -6 route show table "$TABLE" 2>>"$LOG") || {
+        log "install $vr_label: table $TABLE read failed after add"
+        exit 7
+    }
+    printf '%s\n' "$vr_routes" | grep -q "$vr_form" || {
+        log "install $vr_label: the target does not render '$vr_form' (table $TABLE)"
+        exit 7
+    }
+    printf '%s\n' "$vr_routes" | grep -q 'proto 194' || {
+        log "install $vr_label: the target did not retain proto 194 (table $TABLE)"
+        exit 7
+    }
+    log "install $vr_label: verified in table $TABLE"
+}
+
+case "$STEP" in
+    terminal)
+        add_rule "from $SELECTOR unreachable" "$TERMINAL_PREF" \
+            "from $SELECTOR unreachable" "terminal"
+        ;;
+    lookup)
+        add_rule "from $SELECTOR lookup $TABLE" "$LOOKUP_PREF" \
+            "from $SELECTOR lookup $TABLE" "lookup"
+        ;;
+    guard)
+        [ -n "$TABLE" ] || { log "install guard: table required"; exit 8; }
+        if ! "$IP" -6 route add unreachable default metric 4096 proto 194 table "$TABLE" 2>>"$LOG"; then
+            log "install guard: add failed"
+            exit 6
+        fi
+        verify_route '^unreachable default' "guard"
+        ;;
+    unicast)
+        if [ -z "$DEST" ] || [ -z "$VIA" ] || [ -z "$DEV" ]; then
+            log "install unicast: DEST, VIA and DEV are required"
+            exit 8
+        fi
+        if ! "$IP" -6 route add "$DEST" via "$VIA" dev "$DEV" metric 1024 proto 194 \
+            table "$TABLE" 2>>"$LOG"; then
+            log "install unicast: add failed"
+            exit 6
+        fi
+        verify_route "^$DEST" "unicast"
+        ;;
+    *)
+        log "install: unknown step '$STEP'"
+        exit 8
+        ;;
+esac
+
+log "install: step '$STEP' complete"
+exit 0

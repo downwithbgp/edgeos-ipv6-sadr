@@ -24,8 +24,12 @@ FILES = (
     "qualification/adapters/r1-canary.sh",
     "qualification/adapters/r1-install.sh",
     "qualification/adapters/r1-cleanup.sh",
+    "qualification/adapters/r2-canary.sh",
+    "qualification/adapters/r2-install.sh",
+    "qualification/adapters/r2-cleanup.sh",
     "qualification/lib/identity.sh",
     "qualification/lib/controller.sh",
+    "qualification/lib/probes.sh",
 )
 
 

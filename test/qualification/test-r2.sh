@@ -1,0 +1,307 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Off-device tests for the R2 device-local install/cleanup scripts.
+#
+# A stateful fake `ip` emulates the RPDB and one provider table so the exact
+# deletion, foreign-state refusal, no-flush and interruption-safety properties
+# can be exercised without a router.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+TMP="${TMPDIR:-/tmp}/sadr-r2-test.$$"
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP"
+
+SEL=fd42:901::a1
+LOOKUP=21030
+TERM=21031
+TABLE=10001
+DEST=2001:db8:2::a2/128
+VIA=2001:db8:1::9
+DEV=vxlan1
+RUNDIR="$TMP/run"
+
+# Stateful fake `ip`: RPDB rules in $FAKE_RULES (PREF<TAB>BODY), provider-table
+# routes in $FAKE_ROUTES (one rendered route per line).
+cat >"$TMP/fake-ip" <<'EOF'
+#!/bin/bash
+set -u
+rules=${FAKE_RULES:?}
+routes=${FAKE_ROUTES:?}
+
+rule_show() { cat "$rules" 2>/dev/null || true; }
+
+render_routes() { cat "$routes" 2>/dev/null || true; }
+
+case "$*" in
+  "-6 rule show")
+    if [ "${FAKE_RULE_SHOW_MODE:-ok}" = "fail" ]; then exit 2; fi
+    rule_show
+    ;;
+  "-6 route show table "*)
+    if [ "${FAKE_ROUTE_SHOW_MODE:-ok}" = "fail" ]; then exit 2; fi
+    render_routes
+    ;;
+  "-6 rule add from "*" unreachable pref "*)
+    if [ "${FAKE_ADD_MODE:-ok}" = "fail" ]; then exit 2; fi
+    pref=${*: -1}
+    sel=$5
+    printf '%s:\tfrom %s unreachable\n' "$pref" "$sel" >>"$rules"
+    ;;
+  "-6 rule add from "*" lookup "*" pref "*)
+    if [ "${FAKE_ADD_MODE:-ok}" = "fail" ]; then exit 2; fi
+    pref=${*: -1}
+    sel=$5
+    tbl=$7
+    printf '%s:\tfrom %s lookup %s\n' "$pref" "$sel" "$tbl" >>"$rules"
+    ;;
+  "-6 rule del from "*" unreachable pref "*)
+    pref=${*: -1}
+    awk -F'\t' -v p="$pref:" '$1 != p' "$rules" >"$rules.tmp" && mv "$rules.tmp" "$rules"
+    ;;
+  "-6 rule del from "*" lookup "*" pref "*)
+    pref=${*: -1}
+    awk -F'\t' -v p="$pref:" '$1 != p' "$rules" >"$rules.tmp" && mv "$rules.tmp" "$rules"
+    ;;
+  "-6 route add unreachable default metric 4096 proto 194 table "*)
+    if [ "${FAKE_ADD_MODE:-ok}" = "fail" ]; then exit 2; fi
+    if [ "${FAKE_STRIP_PROTO:-0}" = "1" ]; then
+      printf 'unreachable default metric 4096\n' >>"$routes"
+    else
+      printf 'unreachable default metric 4096 proto 194\n' >>"$routes"
+    fi
+    ;;
+  "-6 route add "*" via "*" dev "*" metric 1024 proto 194 table "*)
+    if [ "${FAKE_ADD_MODE:-ok}" = "fail" ]; then exit 2; fi
+    pfx=$4
+    if [ "${FAKE_STRIP_PROTO:-0}" = "1" ]; then
+      printf '%s via %s dev %s metric 1024 pref medium\n' "$pfx" "$6" "$8" >>"$routes"
+    else
+      printf '%s via %s dev %s metric 1024 proto 194 pref medium\n' "$pfx" "$6" "$8" >>"$routes"
+    fi
+    ;;
+  "-6 route del unreachable default table "*)
+    if [ "${FAKE_DEL_ROUTE_MODE:-ok}" = "fail" ]; then exit 2; fi
+    grep -v '^unreachable default' "$routes" >"$routes.tmp" || true
+    mv "$routes.tmp" "$routes"
+    ;;
+  "-6 route del "*" table "*)
+    pfx=$4
+    if [ "${FAKE_DEL_ROUTE_MODE:-ok}" = "fail" ]; then exit 2; fi
+    awk -v d="$pfx" '$1 != d' "$routes" >"$routes.tmp" && mv "$routes.tmp" "$routes"
+    ;;
+  *) exit 9 ;;
+esac
+EOF
+chmod +x "$TMP/fake-ip"
+
+pass=0
+fail=0
+ok() { echo "PASS: r2: $*"; pass=$((pass + 1)); }
+bad() { echo "FAIL: r2: $*" >&2; fail=$((fail + 1)); }
+
+reset_state() {
+    : >"$TMP/rules"
+    : >"$TMP/routes"
+    # A protected foreign rule and a foreign route must survive every operation.
+    printf '10410:\tfrom all lookup main suppress_prefixlength 0\n' >>"$TMP/rules"
+    printf '32766\tfrom all lookup main\n' >>"$TMP/rules"
+}
+
+run_install() { # step
+    FAKE_RULES="$TMP/rules" FAKE_ROUTES="$TMP/routes" \
+        SADR_IP_BIN="$TMP/fake-ip" \
+        bash "$ROOT/qualification/adapters/r2-install.sh" "$1" "$SEL" "$LOOKUP" "$TERM" \
+        "$TABLE" "$DEST" "$VIA" "$DEV" "$2" "$RUNDIR"
+}
+
+run_cleanup() {
+    FAKE_RULES="$TMP/rules" FAKE_ROUTES="$TMP/routes" \
+        SADR_IP_BIN="$TMP/fake-ip" \
+        bash "$ROOT/qualification/adapters/r2-cleanup.sh" "$SEL" "$LOOKUP" "$TERM" \
+        "$TABLE" "$DEST" "$VIA" "$DEV" "$TMP/log" "$RUNDIR"
+}
+
+fresh_rundir() {
+    rm -rf "$RUNDIR"
+    mkdir -p "$RUNDIR"
+}
+
+future=$(( $(date -u +%s) + 300 ))
+
+# ---- installation -----------------------------------------------------------
+reset_state
+fresh_rundir
+for step in terminal guard unicast lookup; do
+    if ! run_install "$step" "$future"; then
+        bad "install step $step failed"
+    fi
+done
+rules_after=$(cat "$TMP/rules")
+routes_after=$(cat "$TMP/routes")
+if printf '%s\n' "$rules_after" | grep -qx "$(printf '%s:\tfrom %s unreachable' "$TERM" "$SEL")" &&
+    printf '%s\n' "$rules_after" | grep -qx "$(printf '%s:\tfrom %s lookup %s' "$LOOKUP" "$SEL" "$TABLE")"; then
+    ok "install adds the exact terminal and lookup rules"
+else
+    bad "install did not add the expected rules: $rules_after"
+fi
+if printf '%s\n' "$routes_after" | grep -q "^$DEST via $VIA dev $DEV metric 1024 proto 194" &&
+    printf '%s\n' "$routes_after" | grep -qx 'unreachable default metric 4096 proto 194'; then
+    ok "install adds the owned unicast route and table guard with proto 194"
+else
+    bad "install routes: $routes_after"
+fi
+if printf '%s\n' "$rules_after" | grep -qx '10410:	from all lookup main suppress_prefixlength 0'; then
+    ok "install preserves the protected foreign rule"
+else
+    bad "install disturbed the protected rule"
+fi
+
+# proto 194 must be verified on the target, not assumed.
+reset_state
+fresh_rundir
+if FAKE_STRIP_PROTO=1 run_install unicast "$future"; then
+    bad "install accepted a target that dropped proto 194"
+else
+    ok "install fails when the target does not retain proto 194"
+fi
+
+# deadline and closed-window refusals
+reset_state
+fresh_rundir
+if run_install terminal "$(( $(date -u +%s) - 10 ))"; then
+    bad "install mutated after the device deadline"
+else
+    ok "install refuses mutation after the device deadline"
+fi
+reset_state
+fresh_rundir
+: >"$RUNDIR/closed"
+if run_install terminal "$future"; then
+    bad "install mutated after the cleanup boundary"
+else
+    ok "install refuses mutation after the cleanup boundary"
+fi
+
+# ---- cleanup ---------------------------------------------------------------
+reset_state
+fresh_rundir
+run_install terminal "$future"
+run_install guard "$future"
+run_install unicast "$future"
+run_install lookup "$future"
+if run_cleanup; then ok "cleanup removes a fully installed set"; else bad "cleanup failed on a full set"; fi
+if [ -s "$TMP/rules" ] && [ -z "$(awk -F'\t' -v a="$LOOKUP" -v b="$TERM" '$1 == a || $1 == b' "$TMP/rules")" ]; then
+    ok "cleanup deleted both owned rules and left the foreign rule"
+else
+    bad "cleanup rules state: $(cat "$TMP/rules")"
+fi
+if [ ! -s "$TMP/routes" ]; then
+    ok "cleanup deleted the owned routes"
+else
+    bad "cleanup routes state: $(cat "$TMP/routes")"
+fi
+
+# idempotent
+if run_cleanup; then ok "cleanup is idempotent when everything is absent"; else bad "cleanup failed when absent"; fi
+
+# foreign rule at the owned priority is refused and preserved
+reset_state
+fresh_rundir
+printf '%s:\tfrom 2001:db8:9::dead unreachable\n' "$TERM" >>"$TMP/rules"
+if run_cleanup; then
+    bad "cleanup reported success while a foreign rule was refused"
+else
+    ok "cleanup reports failure when it refuses a foreign rule"
+fi
+if grep -q "from 2001:db8:9::dead unreachable" "$TMP/rules"; then
+    ok "cleanup preserves the foreign rule at the owned priority"
+else
+    bad "cleanup deleted the foreign rule"
+fi
+
+# foreign route at the owned prefix is refused and preserved
+reset_state
+fresh_rundir
+printf '%s via 2001:db8:1::77 dev other metric 1024 pref medium\n' "$DEST" >>"$TMP/routes"
+if run_cleanup; then
+    bad "cleanup reported success while a foreign route was refused"
+else
+    ok "cleanup reports failure when it refuses a foreign route"
+fi
+if grep -q "$DEST" "$TMP/routes"; then
+    ok "cleanup preserves the foreign route at the owned prefix"
+else
+    bad "cleanup deleted the foreign route"
+fi
+
+# a foreign unreachable default (wrong metric) is refused and preserved
+reset_state
+fresh_rundir
+printf 'unreachable default metric 1024\n' >>"$TMP/routes"
+if run_cleanup; then
+    bad "cleanup reported success while a foreign table guard was refused"
+else
+    ok "cleanup reports failure when it refuses a foreign table guard"
+fi
+if grep -qx 'unreachable default metric 1024' "$TMP/routes"; then
+    ok "cleanup preserves the foreign unreachable default"
+else
+    bad "cleanup deleted the foreign unreachable default"
+fi
+
+# unreadable tables are a failure, not "absent"
+reset_state
+fresh_rundir
+FAKE_RULE_SHOW_MODE=fail
+export FAKE_RULE_SHOW_MODE
+if run_cleanup; then
+    bad "cleanup treated an unreadable rule table as absent"
+else
+    ok "cleanup treats an unreadable rule table as a failure"
+fi
+unset FAKE_RULE_SHOW_MODE
+
+# no blanket flush: unrelated rules and routes in the same table survive
+reset_state
+fresh_rundir
+printf '%s:\tfrom all lookup main\n' 32766 >>"$TMP/rules"
+printf '2001:db8:7::1/128 dev vxlan9 metric 1024 proto 194 pref medium\n' >>"$TMP/routes"
+run_install terminal "$future"
+run_install guard "$future"
+run_install unicast "$future"
+run_install lookup "$future"
+run_cleanup || true
+if grep -qx '32766:	from all lookup main' "$TMP/rules" &&
+    grep -qx '2001:db8:7::1/128 dev vxlan9 metric 1024 proto 194 pref medium' "$TMP/routes"; then
+    ok "cleanup never flushes unrelated rules or routes"
+else
+    bad "cleanup flushed unrelated state: rules=$(cat "$TMP/rules") routes=$(cat "$TMP/routes")"
+fi
+
+# ---- interruption safety ----------------------------------------------------
+# Interrupt after each individual mutation (by restoring a snapshot taken at
+# that point), then run cleanup: everything owned must still be gone.
+for stop_after in 1 2 3 4; do
+    reset_state
+    fresh_rundir
+    n=0
+    for step in terminal guard unicast lookup; do
+        run_install "$step" "$future"
+        n=$((n + 1))
+        [ "$n" -ge "$stop_after" ] && break
+    done
+    if run_cleanup; then
+        if awk -F'\t' -v a="$LOOKUP" -v b="$TERM" '$1 == a || $1 == b' "$TMP/rules" | grep -q .; then
+            bad "cleanup after interruption at step $stop_after left an owned rule"
+        elif grep -q "^$DEST \|^unreachable default" "$TMP/routes"; then
+            bad "cleanup after interruption at step $stop_after left an owned route"
+        else
+            ok "cleanup completes after an interruption at mutation $stop_after"
+        fi
+    else
+        bad "cleanup failed after an interruption at mutation $stop_after"
+    fi
+done
+
+echo "r2 tests: pass=$pass fail=$fail"
+[ "$fail" -eq 0 ]
