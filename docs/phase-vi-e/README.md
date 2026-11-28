@@ -28,7 +28,7 @@ draft and unmerged; no tag or release was published.
 |---|---|
 | R1 dataplane | **PASS** — A1 20/20+10/10, B 0/20+10/10, A2 20/20+10/10, exact deletion verified, all cleanup layers pass, invariants unchanged |
 | R1 orchestration | **FAIL, kept separate** — foreground cap then SIGPIPE (rc=141) after every stage completed; the original adapter result and the Phase VI-C failure are preserved unmodified |
-| R2 implementation | **PASS off-device** — adapter, install, cleanup, 22/0 regression tests, timing model fits (97 s vs 120 s) |
+| R2 implementation | **PASS off-device** — adapter, install, cleanup, 22/0 regression tests; the timing model was corrected in Phase VI-F to 73.5 s + 15 s = 88.5 s against the 90 s device deadline (the earlier 97 s vs 120 s comparison is superseded) |
 | R2 execution | **NOT EXECUTED** — no authorization record, no usable device credential, VI-D lab VXLAN absent |
 | Compatibility boundary | **PASS at activation / NOT ENFORCEABLE at runtime** — G1d stays release-blocking pending explicit maintainer acceptance or an authorized mechanism |
 | Request C | **REFINED, NOT AUTHORIZED** — proc/hook relationship and bound-flow bypass now source-backed; commit/restart/reboot remains unestablished |
@@ -46,18 +46,21 @@ Code head at the end of Phase VI-E: `d26a11b`, plus this document's commit.
 | `d26a11b` | R2 execution gate report (not executed) |
 | `e26a4b9` | Compatibility failure-scenario review and refined request C |
 
-Current executable binding (from `docs/r1-execution-manifest.json`, manifest
-`c58cc80b2d5dcf32de6c93afe041f3909ca6ac60b4a97ed0b35a82d640cb88bc`):
+Corrected executable binding for a future R2 authorization (from
+`docs/r1-execution-manifest.json`, manifest
+`52adfe0da49a5708f385e2f8dc15a6b9d6c1741c8d5d139bad3475b519a3d6dd`):
 
 ```
-ceb8ee78d404e1a64e0a6f1fba17799550f251acffa67c8ac4104967858f86f8  qualification/adapters/r2-canary.sh
-2687195d696004a2007b409f6d3f4c6faff3618e7a3545a06f5e13300dacf44a  qualification/adapters/r2-install.sh
-811cac03743908b1a0ec9ad4d706a7e3c4d00d9beedd5aa6f0fc7a20919dba43  qualification/adapters/r2-cleanup.sh
+331c55da360d70afd8e474c89b7821c15290bd58645f7256e38720b36c65638e  qualification/adapters/r2-canary.sh
+841a1c9f364ac3d4d1a127333f11c883dabcf552e8a423033b1a76d9887e737a  qualification/adapters/r2-install.sh
+eaecdf2511c5a9a33be413523da3b5fac2e4d4c71545f8c1e2f8ca7b4da3569e  qualification/adapters/r2-cleanup.sh
 7de3a096e4f68e4f52f8712138f768a0438134d149f4b27a207b9a28460f8942  qualification/lib/probes.sh
 9e6ed7266ad9e57ddc5e1353815098fe50c63e7ec339ac00410413fd17adb134  qualification/adapters/r1-canary.sh
 ```
 
-These are **not** an executed binding: no R2 mutation ran, so no authorization consumed them.
+The single Phase VI-F R2 attempt used the retired authorization's binding (manifest
+`315f27a1…`, `r2-canary.sh` `95451fb1…`); it failed at deploy before the provider-table stage. The
+corrected manifest is **not** an executed or authorized binding. No provider-table result is claimed.
 
 Local gates at each commit: `make test` green (unit 642 assertions, qualification cleanup 33/0,
 r2 22/0, identity 14/0, manifest 4/4), `make lint` clean, shellcheck clean, documentation-address

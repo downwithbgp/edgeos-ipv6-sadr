@@ -22,7 +22,9 @@
   "execution_manifest": "docs/r1-execution-manifest.json",
   "execution_manifest_sha256": "315f27a17d1662af65b23e83d8aa6e94ac1ca6fe05194cc9d5986346a21908e0",
   "topology": "production ER-X over the existing permitted lab VXLAN vxlan900/vxlan900c; explicit controller interface/gateway override; no firewall change",
-  "status": "active",
+  "status": "retired",
   "timing_policy": "not_before is the actual UTC time of explicit operator execution initiation; not_after = not_before + 600 s; the authorization window is distinct from the production mutation window (at most 120 s, with the device timer enforcing MAXDUR-30 = 90 s)",
-  "consumption_policy": "consumed at the first production mutation or deployment of privileged temporary router-side execution infrastructure; strictly non-mutating preflight failures do not consume; no automatic mutating retry"
+  "consumption_policy": "consumed at the first production mutation or deployment of privileged temporary router-side execution infrastructure; strictly non-mutating preflight failures do not consume; no automatic mutating retry",
+  "consumed_utc": "2026-11-28T22:37:39Z",
+  "consumption_note": "Consumed by the single Phase VI-F R2 attempt at the production mutation boundary (deploy began 2026-11-28T22:37:39Z). The attempt failed at deploy because the combined install/hash command ran the hash read outside the privileged shell; stages B-F did not execute and cleanup was verified. Not reusable; a fresh authorization bound to the corrected manifest is required."
 }

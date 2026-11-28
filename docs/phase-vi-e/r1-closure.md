@@ -61,6 +61,32 @@ runtime-directory teardown) completed at 76 s.
 - The adapter result therefore remains `fail` with the orchestration failure; the experiment
   verdict is independent and is PASS.
 
+### 4.1 Exact ordering of the SIGPIPE and the atomic result finalization (Phase VI-F clarification)
+
+This clarification is documentation only and does not reclassify or re-execute R1. It fixes the
+order of the events recorded above:
+
+1. The experiment stages and the pre-exit verdicts were written directly to `stages.jsonl` (a
+   file write, not a console write), so they survive a later console failure. The final
+   `exit_cleanup` pass is written by `on_exit` after the signal; durability comes from the direct
+   file write, not from timing relative to the signal.
+2. The foreground tool cap closed the command's stdout pipe at about 01:56:08. The next console
+   write through `say()` (the pre-`d89e21b` implementation: `printf ... | tee -a adapter.log >&2`)
+   hit the closed pipe; `tee` received
+   SIGPIPE and the pipeline ended with status 141.
+3. With `set -e`/`pipefail`, that 141 terminated the main shell. The EXIT trap `on_exit` ran *after*
+   the signal, set `RESULT_MESSAGE="uncaught exit rc=141"`, and called `write_result`.
+4. `write_result` wrote `adapter-result.json` atomically (temporary file then rename). The SIGPIPE
+   therefore did **not** interrupt result finalization; it triggered it. At VI-D the result still
+   carried a single top-level `status`; `on_exit` recorded the failure (`uncaught exit rc=141`)
+   there, together with the boundary, probe counts and cleanup statuses. The separate
+   experiment/orchestration fields were introduced later by `d89e21b` (the cleanup block already
+   existed at VI-D); the VI-D artifact is not reinterpreted with fields it did not have.
+5. `adapter.log` is truncated at the point where `tee` died; it is not an evidence source. The
+   durable `stages.jsonl` and the atomically finalized `adapter-result.json` are the evidence.
+
+The original VI-D result (`status: fail`, rc=141) is unchanged by this clarification.
+
 ## 5. Cleanup verification
 
 Re-checked read-only after the run: no `21031`/selector rule, no `sadr-r1` timer, no
