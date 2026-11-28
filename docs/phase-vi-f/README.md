@@ -220,10 +220,19 @@ withdrawal or reboot was performed.
 | `6a1e959` | Path/timing correction and manifest re-freeze; standalone baseline subsequently passed |
 | `1c2f2c6` | Standalone baseline record |
 | `267a64e` | Renewed R2 authorization window (later retired) |
-| this record | Transfer fix, regression guard, consumed-authorization retirement, corrected manifest, Phase VI-F record and R3 readiness |
+| `9d57a5c` | Transfer fix, structural regression guard, corrected manifest |
+| `c3e207f` | Phase VI-F record, VI-D SIGPIPE clarification, retired authorization, R3 readiness |
 
-Local gate: `make test` green at this head (lint, unit, qualification including the r2 regression
-guard and manifest binding). CI conclusions are recorded after the push.
+Both triggers at the executable head `c3e207f` are green:
+
+| Run | Event | Jobs |
+|---|---|---|
+| [46200177958](https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46200177958) | push | `lint-and-unit`, `netns`, `package` — success |
+| [46200182433](https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46200182433) | pull request #1 | `lint-and-unit`, `netns`, `package` — success |
+
+Local gate: `make test` green at `c3e207f` (lint, unit, qualification including the r2 regression
+guard and manifest binding). The CI record commit that follows is documentation only and does not
+change the executable binding.
 
 ## 14. Scope freeze
 

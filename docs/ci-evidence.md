@@ -232,3 +232,31 @@ Commits in the phase:
 
 Acceleration classification remains **UNKNOWN** for the lab-VXLAN path. G1d remains release-blocking.
 PR #1 remains draft and unmerged; no tag or release was published.
+
+## 14. Phase VI-F runs (access, baseline, one renewed R2 attempt)
+
+Phase VI-F restored management access and the lab topology, measured the target latency, ran a
+successful standalone baseline, issued and consumed one renewed R2 authorization, and executed R2
+exactly once. Stage A passed (10/10 matching, 5/5 control); deployment failed on a transfer
+privilege defect before any rule or route was installed, so stages B-F did not run. Cleanup,
+runtime removal and production invariants were verified; the authorization is retired. The harness
+was corrected and the manifest re-frozen for a future authorization. No retry was made.
+
+| Trigger | Run | Result |
+|---|---|---|
+| push `feat/v0.1.0` (`c3e207f`, executable head) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46200177958> | success: `lint-and-unit`, `netns`, `package` |
+| pull request #1 (`c3e207f`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46200182433> | success: `lint-and-unit`, `netns`, `package` |
+
+Commits in the phase: `6a1e959` (path/timing correction), `1c2f2c6` (standalone baseline record),
+`267a64e` (authorization window, retired), `9d57a5c` (transfer fix and corrected manifest),
+`c3e207f` (Phase VI-F record, VI-D clarification, R3 readiness).
+
+Local evidence at `c3e207f`: `make test` green (lint, unit, qualification r2 30/0, identity 14/0,
+manifest 4/4). The executed R2 binding was adapter `95451fb1…`, cleanup `eaecdf25…`, install
+`841a1c9f…`, manifest `315f27a1…`; the corrected binding for any future authorization is adapter
+`331c55da…`, cleanup/install unchanged, manifest `52adfe0d…`. The consumed authorization is
+`docs/r2-authorization-vif.json` (`status: retired`, consumed 2026-11-28T22:37:39Z).
+
+Acceleration remains **UNKNOWN** for the lab-VXLAN path; G1d remains release-blocking; R3 is not
+ready because the provider-table and terminal-guard evidence does not exist. PR #1 remains draft
+and unmerged; no tag or release was published.
