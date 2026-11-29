@@ -643,4 +643,14 @@ if bash "$ROOT/qualification/profile.sh" --profile observe --execute \
 fi
 echo "PASS: a failed observe collection exits non-zero"
 
+# The canary adapter's whole-run timeout must outlast the pre-boundary
+# preamble and the device watchdog cleanup; it is MAXDUR+60, not MAXDUR.
+# shellcheck disable=SC2016 # literal shell text matched in profile.sh
+if grep -Fq 'timeout "$((MAXDUR + 60))" bash -c "${!var}"' "$ROOT/qualification/profile.sh"; then
+    echo "PASS: the canary whole-run timeout outlasts the mutation window"
+else
+    echo "FAIL: the canary whole-run timeout does not outlast the mutation window" >&2
+    exit 1
+fi
+
 echo "PASS: profile plans, authorization binding and execution gates"

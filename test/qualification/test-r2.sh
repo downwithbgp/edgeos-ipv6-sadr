@@ -433,7 +433,7 @@ fi
 # stopped the watchdog after stage B: the Phase VI-G false pass.
 # shellcheck disable=SC2016 # literal shell text matched in the adapter
 if grep -Fq 'RULE_ABSENT=0' "$ROOT/qualification/adapters/r2-canary.sh" &&
-    grep -Fq '${RULE_ABSENT:-0}' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    [ "$(grep -Fc '${RULE_ABSENT:-0}' "$ROOT/qualification/adapters/r2-canary.sh")" -eq 3 ]; then
     ok "the teardown state is initialized and defensively checked"
 else
     bad "the teardown state is not initialized/defensive"
@@ -441,12 +441,18 @@ fi
 
 # ---- stage B activates the lookup before the source-specific route-get -------
 stage_b_body=$(awk '/^stage_b\(\)/{f=1} f{print} f && /^}/{exit}' "$ROOT/qualification/adapters/r2-canary.sh")
-lookup_line=$(printf '%s\n' "$stage_b_body" | grep -n 'install_step lookup' | head -1 | cut -d: -f1)
-route_line=$(printf '%s\n' "$stage_b_body" | grep -n 'ROUTEGET_NOW.* via ' | head -1 | cut -d: -f1)
+lookup_line=$(printf '%s\n' "$stage_b_body" | grep -n 'install_step lookup' | head -1 | cut -d: -f1 || true)
+route_line=$(printf '%s\n' "$stage_b_body" | grep -n 'ROUTEGET_NOW.* via ' | head -1 | cut -d: -f1 || true)
 if [ -n "$lookup_line" ] && [ -n "$route_line" ] && [ "$lookup_line" -lt "$route_line" ]; then
     ok "the stage B lookup is active before the source-specific route-get"
 else
     bad "stage B checks the source-specific route-get before activating the lookup"
+fi
+terminal_line=$(printf '%s\n' "$stage_b_body" | grep -n 'terminal rule not retained after the lookup activation' | head -1 | cut -d: -f1 || true)
+if [ -n "$lookup_line" ] && [ -n "$terminal_line" ] && [ "$lookup_line" -lt "$terminal_line" ]; then
+    ok "the terminal rule is re-asserted after the lookup activation"
+else
+    bad "the terminal rule is not re-asserted after the lookup activation"
 fi
 
 # ---- transfer must install and hash in one privileged shell ------------------

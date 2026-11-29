@@ -554,11 +554,14 @@ fi
 if [ "$RESULT_FILE_MODE" -eq 1 ]; then
     rm -f "$ADAPTER_RESULT" "$ADAPTER_STAGES" "$ADAPTER_SUMMARY"
     set +e
-    timeout "$MAXDUR" bash -c "${!var}" >"$OUT/$id.stdout" 2>"$OUT/$id.stderr"
+    # The authorization's MAXDUR bounds the post-boundary mutation window; this
+    # outer timeout is a whole-run guard that must outlast the pre-boundary
+    # preamble and the device watchdog's cleanup.
+    timeout "$((MAXDUR + 60))" bash -c "${!var}" >"$OUT/$id.stdout" 2>"$OUT/$id.stderr"
     rc=$?
     set -e
     if [ "$rc" -eq 124 ]; then
-        record "$id" "Execute authorized test" fail "adapter timed out after ${MAXDUR}s; see $OUT/$id.stderr" "adapter-result.json"
+        record "$id" "Execute authorized test" fail "adapter timed out after $((MAXDUR + 60))s; see $OUT/$id.stderr" "adapter-result.json"
     else
         record_adapter_result execute "$id" "Execute authorized test" || true
     fi
