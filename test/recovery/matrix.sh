@@ -15,6 +15,7 @@
 #   SADR_TEST_IP_MODE=once:<mode>        a one-shot kernel-level failure
 #
 # Evidence: $SADR_RECOVERY_EVIDENCE/matrix/<scenario>/{record.json,adapter-result.json,logs}
+# shellcheck disable=SC2317 # predicates are invoked indirectly through wait_until
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib.sh
@@ -22,6 +23,11 @@ set -euo pipefail
 
 env_prerequisites
 MATRIX="$EVID/matrix"
+only_selected() { # name
+    [ -z "${SADR_MATRIX_ONLY:-}" ] && return 0
+    case ",${SADR_MATRIX_ONLY}," in *",$1,"*) return 0 ;; esac
+    return 1
+}
 SNAP_FILE="$TMP/inj/snapshot.txt"
 mkdir -p "$MATRIX"
 RECORDS="$MATRIX/records.jsonl"
@@ -76,6 +82,14 @@ PY
 
 timer_armed_state() { case "$KS_TIMER" in */active) return 0 ;; *) return 1 ;; esac; }
 
+wait_until() { # timeout_seconds predicate...
+    local t=$1; shift
+    local _i
+    for _i in $(seq 1 $((t * 10))); do "$@" && return 0; sleep 0.1; done
+    return 1
+}
+lookup_present() { ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:'; }
+
 assert_protected() { # independent protected-state invariant
     local ok=1
     [ "$KS_FOREIGN_RULES" -eq 5 ] || { echo "  protected rules 10410-10414 = $KS_FOREIGN_RULES (want 5)"; ok=0; }
@@ -113,6 +127,16 @@ expect_recovery_failed() { # explicit RECOVERY_FAILED, owned state + recovery in
     [ "$ok" -eq 1 ]
 }
 
+expect_failed_retained() { # RECOVERY_FAILED with the watchdog and runtime still in place
+    local ok=1
+    [ "$VERDICT" = "PASS" ] && { echo "  recovery reported PASS although it could not be verified"; ok=0; }
+    [ -n "$FAILURE" ] || { echo "  no recovery failure recorded"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    timer_armed_state || { echo "  watchdog not armed ($KS_TIMER) although verification failed"; ok=0; }
+    [ "$KS_RUNDIR" -ge 1 ] || { echo "  runtime directory destroyed although verification failed"; ok=0; }
+    [ "$ok" -eq 1 ]
+}
+
 expect_teardown_failed() { # routing state verified absent, but teardown could not finish
     local ok=1
     [ "$VERDICT" = "PASS" ] && { echo "  recovery reported PASS although teardown failed"; ok=0; }
@@ -124,6 +148,7 @@ expect_teardown_failed() { # routing state verified absent, but teardown could n
 
 run_adapter_scenario() { # NAME EXPECT INJECTION-DESCRIPTION [env ...]
     local name=$1 expect=$2 injection=$3; shift 3
+    only_selected "$name" || return 0
     local dir="$MATRIX/$name" before after rc=0 t0 t1
     reset_injection
     mkdir -p "$dir"
@@ -154,6 +179,7 @@ run_adapter_scenario() { # NAME EXPECT INJECTION-DESCRIPTION [env ...]
         clean) expect_clean "$rc" || ok=0 ;;
         recovered) expect_recovered "$rc" || ok=0 ;;
         failed) expect_recovery_failed || ok=0 ;;
+        failed_retained) expect_failed_retained || ok=0 ;;
         teardown_failed) expect_teardown_failed || ok=0 ;;
     esac
     record "$name" "$expect" "$injection" "$rc" "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
@@ -164,15 +190,21 @@ run_adapter_scenario() { # NAME EXPECT INJECTION-DESCRIPTION [env ...]
 # ---- adversarial scenarios that do not use the adapter ----------------------
 
 scenario_sigpipe() {
+    only_selected sigpipe || return 0
     local dir="$MATRIX/sigpipe" before after t0 t1 rc=0
     reset_injection; mkdir -p "$dir"
     kernel_state; before=$(kernel_state_json)
     t0=$(date -u +%s)
+    run_adapter "$dir" >"$dir/console.log" 2>&1 &
+    local job=$!
+    wait_until 120 lookup_present || true
+    # Deliver SIGPIPE while the experiment (and recovery) can still run. The
+    # adapter ignores PIPE and logs to files, so the run must still complete
+    # with verified absence.
+    pkill -PIPE -f "r2-canary.sh --execute --out $dir" 2>/dev/null || true
     set +e
-    set -o pipefail
-    run_adapter "$dir" 2>"$dir/console.err" | head -1 >"$dir/console.firstline"
-    rc=${PIPESTATUS[0]}
-    set +o pipefail
+    wait "$job"
+    rc=$?
     set -e
     t1=$(date -u +%s)
     kernel_state; after=$(kernel_state_json)
@@ -192,6 +224,7 @@ scenario_sigpipe() {
 }
 
 scenario_controller_kill() {
+    only_selected controller_kill || return 0
     # SIGKILL: no trap, no controller-side recovery at all. Owned state, the
     # armed watchdog and the runtime directory must survive; the timer itself is
     # qualified by vih05.
@@ -225,6 +258,7 @@ scenario_controller_kill() {
 }
 
 scenario_partial_cleanup() {
+    only_selected partial_cleanup || return 0
     # A previous run withdrew only the unicast route. The real cleanup must
     # complete the remaining steps idempotently and verify absence.
     local dir="$MATRIX/partial_cleanup" before after t0 t1 rc=0
@@ -254,6 +288,7 @@ scenario_partial_cleanup() {
 }
 
 scenario_concurrent_cleanup() {
+    only_selected concurrent_cleanup || return 0
     # The device watchdog fires while the controller also runs the cleanup: the
     # shared lock must serialize them and both must leave a verified-absent state.
     local dir="$MATRIX/concurrent_cleanup" before after t0 t1 rc=0
@@ -263,15 +298,25 @@ scenario_concurrent_cleanup() {
     kernel_state; before=$(kernel_state_json)
     t0=$(date -u +%s)
     local cmd="sh '$RD/r2-cleanup.sh' fd42:901::a1 21030 21031 10001 fd42:900::a2 fd42:900::a4 vxlan-t '$RD/cleanup.log' '$RD'"
+    # Hold the shared lock so both cleanups must queue on it: without contention
+    # the "concurrent" property would be untested.
+    ip netns exec "$TARGET_NS" flock -x "$RD/lock" -c 'sleep 3' &
+    local holder=$!
+    sleep 0.3
     systemd-run --unit=sadr-r2-conc --on-active=1 --timer-property=AccuracySec=1s \
         "$TMP/timer-wrap.sh" "$cmd" >"$dir/timer.log" 2>&1 ||
         { fail concurrent_cleanup; return; }
+    local c0 c1
+    c0=$(date -u +%s)
     set +e
     run_cleanup >>"$dir/controller.log" 2>&1
     rc=$?
     set -e
-    sleep 4
+    c1=$(date -u +%s)
+    wait "$holder" 2>/dev/null || true
+    sleep 2
     t1=$(date -u +%s)
+    echo "  controller cleanup waited $((c1 - c0))s on the lock"
     kernel_state; after=$(kernel_state_json)
     local result
     result=$(systemctl show sadr-r2-conc.service -p Result 2>/dev/null | cut -d= -f2)
@@ -291,6 +336,7 @@ scenario_concurrent_cleanup() {
 }
 
 scenario_foreign_objects() {
+    only_selected foreign_objects || return 0
     # A foreign rule at the owned priority must be refused and preserved; the
     # cleanup must not guess and must not report success.
     local dir="$MATRIX/foreign_objects" before after t0 t1 rc=0
@@ -322,7 +368,53 @@ scenario_foreign_objects() {
     reset_injection
 }
 
+scenario_independent_verifier_failure() {
+    only_selected independent_verifier_failure || return 0
+    # The independent verifier is unavailable (its hash no longer matches the
+    # manifest) while the device-local verification passes. A single passing
+    # verifier used to be enough to disarm: the watchdog was stopped and the
+    # runtime directory removed before the post check failed (the I-4 shape).
+    local dir="$MATRIX/independent_verifier_failure" before after t0 t1 rc=0
+    reset_injection; mkdir -p "$dir"
+    local brk="$TMP/breakrepo"
+    mkdir -p "$brk/qualification" "$brk/docs"
+    cp -a "$ROOT/qualification/." "$brk/qualification/"
+    cp "$ROOT/docs/r1-execution-manifest.json" "$brk/docs/"
+    printf '#!/bin/bash\nexit 5\n' >"$brk/qualification/adapters/r2-verify-clean.sh"
+    local brk_adapter="$brk/qualification/adapters/r2-canary.sh"
+    local brk_sha
+    brk_sha=$(sha256sum "$brk_adapter" | awk '{print $1}')
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    set +e
+    SADR_TEST_ADAPTER_PATH="$brk_adapter" SADR_TEST_ADAPTER_SHA="$brk_sha" \
+        run_adapter "$dir" SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=fail \
+        >"$dir/console.log" 2>&1
+    rc=$?
+    set -e
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    VERDICT=$(result_field "$dir/adapter-result.json" cleanup.recovery.verdict)
+    FAILURE=$(result_field "$dir/adapter-result.json" cleanup.recovery.failure)
+    CLASS=$(result_field "$dir/adapter-result.json" failure.class)
+    echo "--- independent_verifier_failure (device-local passes, independent verifier unavailable)"
+    echo "  before: $before"; echo "  after:  $after"
+    echo "  adapter rc=$rc verdict=${VERDICT:-<none>} failure=${FAILURE:-<none>}"
+    local ok=1
+    assert_protected || ok=0
+    [ "$rc" -ne 0 ] || { echo "  adapter exit=0 although the independent verifier was unavailable"; ok=0; }
+    printf '%s' "$FAILURE" | grep -qi 'verifier\|independent\|verification' ||
+        { echo "  the failure does not name the independent verification"; ok=0; }
+    expect_failed_retained || ok=0
+    record independent_verifier_failure failed_retained \
+        "independent verifier unavailable (manifest hash mismatch) while device-local verification passes" \
+        "$rc" "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass independent_verifier_failure; else fail independent_verifier_failure; fi
+    reset_injection
+}
+
 scenario_deadline_and_closed() {
+    only_selected deadline_and_closed || return 0
     # An expired device deadline must refuse a mutation, and the closed window
     # must refuse a delayed install, without touching the kernel.
     local dir="$MATRIX/deadline_and_closed" before after t0 t1
@@ -405,7 +497,7 @@ run_adapter_scenario during_route_withdrawal recovered \
 
 run_adapter_scenario during_guard_withdrawal recovered \
     "the kernel refuses the table-guard withdrawal in stage D (one shot)" \
-    SADR_TEST_IP_MODE=once:fail_del
+    SADR_TEST_IP_MODE=once:fail_del_guard
 
 run_adapter_scenario during_provider_restoration recovered \
     "the provider restoration in stage E fails after the guard is reinstalled" \
@@ -460,6 +552,7 @@ scenario_controller_kill
 scenario_partial_cleanup
 scenario_concurrent_cleanup
 scenario_foreign_objects
+scenario_independent_verifier_failure
 scenario_deadline_and_closed
 
 echo

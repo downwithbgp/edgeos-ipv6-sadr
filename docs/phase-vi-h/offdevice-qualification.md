@@ -73,7 +73,7 @@ provider endpoint e3 capture:     2 selector datagram(s)
 Captures are taken by `tcpdump` on the two endpoints' macvlan interfaces, i.e. outside the adapter's
 own result processing.
 
-## 4. A–F result (2026-11-29T02:09:38Z–02:09:54Z)
+## 4. A–F result (2026-11-29T03:14:08Z–03:14:22Z)
 
 `verdict: pass` (experiment, orchestration, device cleanup, local cleanup); independent `--post`
 verifier passed; owned state absent, protected state intact.
@@ -95,14 +95,14 @@ dataplane probe runs only after the lookup is in place.
 Recovery timestamps recorded (RI-7), from `recovery.json`:
 
 ```
-mutation_boundary 02:09:44Z   watchdog_armed 02:09:44Z   last_mutation 02:09:49Z
-recovery_started  02:09:51Z   absence_verified 02:09:51Z runtime_removed 02:09:52Z
-watchdog_teardown 02:09:52Z   final_verification 02:09:53Z
+mutation_boundary 03:14:13Z   watchdog_armed 03:14:13Z   last_mutation 03:14:18Z
+recovery_started  03:14:19Z   absence_verified 03:14:20Z runtime_removed 03:14:21Z
+watchdog_teardown 03:14:21Z   final_verification 03:14:21Z
 ```
 
 In A–F the teardown is controller-initiated with the watchdog armed: the recovery completed at
-`02:09:51Z`, 83 s inside the `02:11:14Z` device horizon. Recovery driven **only** by the timer after
-controller loss is the separate vih05 gate.
+`03:14:20Z`, 83 s inside the `03:15:43Z` device horizon. Recovery driven **only** by the timer after
+controller loss is the vih05 gate (§7).
 
 ## 5. Defect found by running against a real kernel
 
@@ -118,7 +118,7 @@ The manifest was regenerated for the corrected adapter hashes.
 
 ## 6. Failure-injection matrix (vih04)
 
-`test/recovery/matrix.sh` runs 25 scenarios over the same disposable environment. Each injects exactly
+`test/recovery/matrix.sh` runs 26 scenarios over the same disposable environment. Each injects exactly
 one failure at exactly one point, then states the result from plain `ip` reads in the target namespace
 (`kernel_before_recovery` / `kernel_after_recovery`) plus systemd state — never from the adapter's
 exit status or its self-reported verdict. Where the injection happens inside the transport, the shim
@@ -135,7 +135,7 @@ recorded `before` state is itself the state at injection.
 | after_unicast_install | device command fails after install unicast | 1 | PASS | 0→0 | inactive | 8 |
 | after_lookup_install | device command fails after install lookup (all four objects present) | 1 | PASS | 0→0 | inactive | 7 |
 | during_route_withdrawal | kernel refuses the unicast withdrawal in stage C (one shot) | 1 | PASS | 0→0 | inactive | 9 |
-| during_guard_withdrawal | kernel refuses the table-guard withdrawal in stage D (one shot) | 1 | PASS | 0→0 | inactive | 10 |
+| during_guard_withdrawal | kernel refuses the table-guard withdrawal in stage D (guard-specific one shot) | 1 | PASS | 0→0 | inactive | 11 |
 | during_provider_restoration | stage E restoration fails after the guard is reinstalled | 1 | PASS | 0→0 | inactive | 12 |
 | during_final_removal | the owned terminal rule cannot be deleted in the stage F cleanup | 1 | RECOVERY_FAILED | 0→1 | **active** | 13 |
 | during_runtime_teardown | runtime-directory removal fails after verified absence | 1 | RECOVERY_FAILED | 0→0 | inactive | 15 |
@@ -147,10 +147,11 @@ recorded `before` state is itself the state at injection.
 | transport_loss | SSH transport dies right after install lookup | 1 | RECOVERY_FAILED | 0→4 | **active** | 7 |
 | empty_recovery_vars | empty `RECOVERY_STATE`/`RULE_ABSENT`/`DEVICE_CLEANED`/`TIMER_ARMED`/`RUNDIR` | 0 | PASS | 0→0 | inactive | 15 |
 | controller_timeout | SIGTERM to the controller 9 s in (mid-experiment) | 124 | PASS | 0→0 | inactive | 10 |
-| sigpipe | controller stdout closed after one line | 0 | PASS | 0→0 | inactive | 16 |
+| sigpipe | SIGPIPE delivered to the adapter mid-experiment | 0 | PASS | 0→0 | inactive | 17 |
 | controller_kill | SIGKILL after install lookup, no trap runs | 137 | — | 0→4 | **active** | 7 |
 | partial_cleanup | unicast withdrawn out of band, then the real cleanup | 0 | — | 3→0 | inactive | 1 |
-| concurrent_cleanup | device watchdog and controller cleanup run together | 0 | — | 4→0 | inactive | 4 |
+| concurrent_cleanup | watchdog and controller cleanup contend on the shared lock | 0 | — | 4→0 | inactive | 5 |
+| independent_verifier_failure | independent verifier unavailable (manifest hash mismatch) while device-local verification passes | 1 | RECOVERY_FAILED | 0→0 | **active** | 7 |
 | foreign_objects | foreign rule installed at owned priority 21030 | 3 | — | 5→3 | inactive | 1 |
 | deadline_and_closed | expired device deadline, then a delayed install after the window closed | 5/4 | — | 0→0 | inactive | 1 |
 
@@ -163,14 +164,17 @@ What the matrix establishes:
    read, the result is `RECOVERY_FAILED` with the watchdog **still active** and the runtime directory
    **retained**: no false success, and the recovery infrastructure is not destroyed while it is still
    needed (RI-1/RI-2/RI-6).
-3. **Foreign state is preserved.** The protected rules `10410–10414` and the two table `41913` routes
-   are intact in all 25 scenarios; a foreign rule planted at the owned priority is refused (exit 3)
+3. **A single passing verifier cannot disarm recovery.** With the independent verifier unavailable
+   (hash mismatch) and the device-local verification passing, the verdict is `RECOVERY_FAILED` with
+   the watchdog **still active** and the runtime directory **retained** — the I-4 shape is closed.
+4. **Foreign state is preserved.** The protected rules `10410–10414` and the two table `41913` routes
+   are intact in all 26 scenarios; a foreign rule planted at the owned priority is refused (exit 3)
    and preserved, and the terminal guard is kept while a lookup remains (RI-5).
-4. **Delayed mutation is rejected.** An expired device deadline returns 5 without touching the
+5. **Delayed mutation is rejected.** An expired device deadline returns 5 without touching the
    kernel; an install after the cleanup closed the window returns 4 (RI-4).
-5. **Empty recovery state cannot bypass recovery.** Exporting empty `RECOVERY_STATE`, `RULE_ABSENT`,
+6. **Empty recovery state cannot bypass recovery.** Exporting empty `RECOVERY_STATE`, `RULE_ABSENT`,
    `DEVICE_CLEANED`, `TIMER_ARMED` and `RUNDIR` changes nothing: the full A–F run still passes.
-6. **Controller loss is not a recovery path.** After `SIGKILL` the owned state, an **active**
+7. **Controller loss is not a recovery path.** After `SIGKILL` the owned state, an **active**
    watchdog and the runtime directory all survive — the controller-side teardown never runs. Whether
    that armed timer actually recovers is the separate vih05 gate, and it is not claimed here.
 
@@ -262,9 +266,38 @@ unit management, and no `vyatta` layer. Phase VI-A verified only that the target
 exposes `--on-active`/`--timer-property` (read-only). Target watchdog behaviour, timer accuracy under
 the router's load and its interaction with `ribd`/`nsm` remain unverified and are not claimed.
 
-## 8. Open gates
+## 8. Independent recovery-focused review (vih06)
 
-1. independent recovery-focused review of the corrected implementation (vih06);
-2. frozen manifest, CI, unsigned R2 authorization candidate (vih07).
+An isolated reviewer read the actual code paths (`r2-canary.sh` recovery state machine, cleanup,
+installer, verifier, profile binding), the fault-injection records and the independent kernel-state
+observations — not the unit-test counts. Findings and resolutions:
+
+| # | Finding | Resolution |
+|---|---|---|
+| B1 | `during_guard_withdrawal` injected at stage C, not D: the `fail_del` mode matched the first `route del`, so two scenarios measured the same point and the stage-D claim was unsupported | guard-specific one-shot mode added; re-run shows `stage_d` failing (`withdrawal of the owned guard object failed`) |
+| B2 | §3/§4 evidence had been cleared between runs, so the quoted A–F timestamps could not be cross-checked | harness re-run; §4 now quotes the retained run (`af/`, `env-qualification.log`) |
+| S1 | The disarm gate combined the two verifier results with **and of the failure codes**, i.e. one passing verifier was enough to disarm: device-local pass + independent unavailable stopped the watchdog and removed the runtime directory before the post check failed (the I-4 shape) | verdict now requires **both**; the first failure reason is retained. System proof: `independent_verifier_failure` (RECOVERY_FAILED, watchdog **active**, runtime retained) |
+| S2 | The independent verifier hard-coded the experiment envelope while the adapter derives it, so a different controller /64 turned the unicast check into a silent no-op and returned a false PASS | the adapter passes its envelope; the verifier validates and uses it (invalid values exit 2). Regression: fake-SSH capture asserts the values actually used |
+| S3 | `watchdog.sh` W2 asserted `sadr-r2-cleanup.timer` while arming `sadr-r2-wd`, so its timer checks could never fail | unit name parameterized; W2 now asserts the unit it armed |
+| S4 | The SIGPIPE scenario was vacuous: the adapter writes to the console only at the end, so the pipe never closed mid-recovery | SIGPIPE is delivered to the adapter mid-experiment; the run must still complete with verified absence |
+| S5 | The concurrent-cleanup scenario never contended on the lock | the harness holds the shared lock so both cleanups queue; the controller cleanup is asserted to have waited ≥ 2 s |
+| S6 | `empty_recovery_vars` cannot fail: the state machine assigns its own state | kept, but restated as what it shows: inherited empty values cannot change initialisation, which is the VI-G defect class |
+| S7 | `ip -6 route get` transport failures were parsed for text (`No route`/`unreachable`), so a dead SSH could be read as a terminal verdict | the remote exit status is checked (0/2 accepted, anything else fails); regression in `test-r2.sh` |
+
+Regression demonstration: the four new unit assertions fail against the pre-correction tree
+(`r2 tests: pass=50 fail=4`, including "not given the adapter's envelope" and "accepted an invalid
+envelope parameter") and pass on the corrected tree (`pass=55 fail=0`). After the corrections all
+affected system-level suites were re-run: A–F, the 26-scenario matrix and the three watchdog
+scenarios.
+
+Acknowledged nits, not corrected: the runtime-directory guard glob is unanchored (the path is
+adapter-generated), `count_pcap` maps a failed capture read to 0 (every `-eq 0` traffic assertion
+depends on a nonzero earlier baseline), and two dead helpers remain inside the hash-bound adapter.
+
+## 9. Open gates
+
+1. frozen manifest, CI, unsigned R2 authorization candidate (vih07);
+2. maintainer decision on bounded device-local retries (§7.4): feasible and demonstrated, not adopted
+   because it changes the reviewed binding.
 
 

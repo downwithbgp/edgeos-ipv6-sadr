@@ -130,6 +130,7 @@ if [ "\$fired" -eq 0 ]; then
         fail_del_lookup) case "\$*" in "-6 rule del "*"pref 21030") fired=1 ;; esac ;;
         fail_del_terminal) case "\$*" in "-6 rule del "*"pref 21031") fired=1 ;; esac ;;
         fail_del_unicast) case "\$*" in "-6 route del fd42:900::a2"*) fired=1 ;; esac ;;
+        fail_del_guard) case "\$*" in "-6 route del unreachable default"*) fired=1 ;; esac ;;
     esac
 fi
 if [ "\$fired" -eq 1 ]; then
@@ -279,13 +280,14 @@ run_adapter() { # out-dir [extra env ...]
         SADR_QUAL_MAX_DURATION="${SADR_TEST_MAXDUR:-120}" SADR_QUAL_NOT_AFTER="$na" \
         SADR_QUAL_APPROVED_SCOPE="fd42:901::a1 21030 21031 10001" \
         SADR_QUAL_RECOVERY="test-harness" \
-        SADR_QUAL_ADAPTER_PATH="$ADAPTER" SADR_QUAL_ADAPTER_SHA256="$ADAPTER_SHA" \
+        SADR_QUAL_ADAPTER_PATH="${SADR_TEST_ADAPTER_PATH:-$ADAPTER}" \
+        SADR_QUAL_ADAPTER_SHA256="${SADR_TEST_ADAPTER_SHA:-$ADAPTER_SHA}" \
         SADR_QUAL_CLEANUP_PATH="$CLEANUP" SADR_QUAL_CLEANUP_SHA256="$CLEANUP_SHA" \
         SADR_QUAL_INSTALL_PATH="$INSTALL" SADR_QUAL_INSTALL_SHA256="$INSTALL_SHA" \
         SADR_QUAL_MATCH_PROBES=1 SADR_QUAL_CONTROL_PROBES=1 SADR_QUAL_INTERVAL=0.05 \
         SADR_QUAL_ROUND_TRIP_SECONDS=0.1 SADR_QUAL_BOUNDARY_ROUND_TRIPS=1 SADR_QUAL_RECOVERY_MARGIN=1 \
         SADR_QUAL_DEPLOY_SECONDS=1 SADR_QUAL_TEARDOWN_SECONDS=1 SADR_QUAL_LOCAL_SECONDS=1 \
-        "$@" bash "$ADAPTER" --execute --out "$out"
+        "$@" bash "${SADR_TEST_ADAPTER_PATH:-$ADAPTER}" --execute --out "$out"
 }
 
 assert_no_owned() {
@@ -297,14 +299,14 @@ assert_no_owned() {
     return 0
 }
 
-timer_active() {
-    systemctl show sadr-r2-cleanup.timer -p ActiveState 2>/dev/null | grep -q 'ActiveState=active'
+timer_active() { # [unit]
+    systemctl show "${1:-sadr-r2-cleanup.timer}" -p ActiveState 2>/dev/null | grep -q 'ActiveState=active'
 }
 
 # systemd prints LoadState before ActiveState regardless of the request order,
 # so the snapshot is "loaded/active", "loaded/inactive" or "not-found/inactive".
-timer_state() {
-    systemctl show sadr-r2-cleanup.timer -p ActiveState -p LoadState 2>/dev/null |
+timer_state() { # [unit]
+    systemctl show "${1:-sadr-r2-cleanup.timer}" -p ActiveState -p LoadState 2>/dev/null |
         sed 's/^ActiveState=//; s/^LoadState=//' | tr '\n' '/' | sed 's|/$||; s|^/||'
 }
 
@@ -326,7 +328,7 @@ kernel_state() {
     KS_TABLE_LINES=$(printf '%s\n' "$table" | grep -c . || true)
     KS_PROTO194=$(ip netns exec "$TARGET_NS" ip -6 route show table all 2>/dev/null | grep -c 'proto 194' || true)
     KS_41913=$(ip netns exec "$TARGET_NS" ip -6 route show table 41913 2>/dev/null | grep -c . || true)
-    KS_TIMER=$(timer_state)
+    KS_TIMER=$(timer_state sadr-r2-cleanup.timer)
     KS_RUNDIR=$(runtime_dirs)
     KS_OWNED=$((KS_LOOKUP + KS_TERMINAL + KS_PROTO194))
 }

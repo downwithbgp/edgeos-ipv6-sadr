@@ -908,8 +908,12 @@ stage_b() {
     [ "$(count_at "$TERMINAL_PREF")" -eq 1 ] || fail device_mutation "terminal rule not installed"
     [ "$(body_at "$TERMINAL_PREF")" = "from $SELECTOR unreachable" ] ||
         fail device_mutation "unexpected terminal rule body: $(body_at "$TERMINAL_PREF")"
-    local guarded
-    guarded=$(rssh_err "ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF" || true)
+    local guarded grc=0
+    guarded=$(rssh_err "ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF") || grc=$?
+    case "$grc" in
+        0|2) ;;
+        *) fail device_mutation "terminal-guarded lookup read failed (rc=$grc): $guarded" ;;
+    esac
     if printf '%s' "$guarded" | grep -q ' via '; then
         fail device_mutation "terminal-guarded lookup still resolves via a gateway: $guarded"
     fi
@@ -1019,8 +1023,12 @@ stage_d() {
     [ "$e2_delta" -eq 0 ] ||
         fail device_mutation "an empty provider-table lookup fell through to main instead of the terminal guard ($e2_delta)"
     [ "$D_CONTROL" -eq "$CONTROL_N" ] || fail device_mutation "the control flow was disturbed"
-    local rejection
-    rejection=$(rssh_err "ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF" || true)
+    local rejection rrc=0
+    rejection=$(rssh_err "ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF") || rrc=$?
+    case "$rrc" in
+        0|2) ;;
+        *) fail device_mutation "terminal rejection read failed (rc=$rrc): $rejection" ;;
+    esac
     printf '%s' "$rejection" | grep -qiE 'unreachable|No route' ||
         fail device_mutation "the lookup is not terminal with an empty provider table: $rejection"
     stage_done stage_d pass "empty table $TABLE falls through to the terminal RPDB rule: 0 delivered, 0 on main; control=$D_CONTROL/$CONTROL_N"
@@ -1195,7 +1203,8 @@ recovery_independent_verify() { # owned|post
     fi
     SADR_QUAL_ROUTER="$ROUTER" SADR_QUAL_SSH_KEY="$SSH_KEY" \
         SADR_QUAL_KNOWN_HOSTS="${SADR_QUAL_KNOWN_HOSTS:-}" \
-        bash "$verifier" "--$mode" >"$OUT/recovery-verify-$mode.log" 2>&1 || vrc=$?
+        bash "$verifier" "--$mode" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" "$DEST" \
+        >"$OUT/recovery-verify-$mode.log" 2>&1 || vrc=$?
     vrc=${vrc:-0}
     if [ "$vrc" -eq 0 ]; then
         RECOVERY_DETAIL="independent $mode verification passed"
@@ -1217,11 +1226,23 @@ recovery_cleanup_and_verify() {
         out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || crc=$?
         say "recovery cleanup rc=$crc $out"
     fi
+    local d_device="" f_device="" d_indep="" f_indep=""
     recovery_device_verify || vrc=$?
+    d_device=$RECOVERY_DETAIL; f_device=$RECOVERY_FAILURE
     recovery_independent_verify owned || irc=$?
-    if [ "$vrc" -ne 0 ] && [ "$irc" -ne 0 ]; then
+    d_indep=$RECOVERY_DETAIL; f_indep=$RECOVERY_FAILURE
+    # Both verifiers must pass. A single passing verifier would let a failed or
+    # unavailable independent check disarm the watchdog and destroy the runtime
+    # directory (the I-4 shape), so any failure keeps recovery armed.
+    if [ "$vrc" -ne 0 ] || [ "$irc" -ne 0 ]; then
         RECOVERY_STATE=failed
-        RECOVERY_DETAIL="device-local rc=$vrc; independent rc=$irc; $RECOVERY_DETAIL"
+        if [ "$vrc" -ne 0 ]; then
+            RECOVERY_FAILURE=${f_device:-UNTRUSTWORTHY_ABSENCE}
+            RECOVERY_DETAIL="device-local rc=$vrc: $d_device"
+        else
+            RECOVERY_FAILURE=${f_indep:-INDEPENDENT_VERIFICATION_FAILED}
+            RECOVERY_DETAIL="independent rc=$irc: $d_indep"
+        fi
         return 1
     fi
     RECOVERY_STATE=verified

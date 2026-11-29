@@ -59,7 +59,7 @@ wait_until() { # timeout_seconds predicate...
 lookup_present() { ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:'; }
 owned_absent() { [ "$(ip netns exec "$TARGET_NS" ip -6 rule show | grep -cE '^(21030|21031):')" -eq 0 ] &&
                  [ -z "$(ip netns exec "$TARGET_NS" ip -6 route show table 10001 2>/dev/null)" ]; }
-timer_gone() { ! timer_active; }
+timer_gone() { ! timer_active "${1:-sadr-r2-cleanup.timer}"; }
 
 # The one-shot has run when the deployed cleanup appended its closing line.
 WD_LOG=""
@@ -107,10 +107,11 @@ scenario_controller_loss() {
     local t_killed; t_killed=$(utc)
 
     # Nothing from the controller may run now: only the device timer can act.
-    wait_until 150 owned_absent || true
-    t_absent=$(utc)
+    local absence_ok=0
+    wait_until 150 owned_absent && absence_ok=1
+    [ "$absence_ok" -eq 1 ] && t_absent=$(utc)
     wait_until 30 timer_gone || true
-    t_fired=$(utc)
+    [ "$absence_ok" -eq 1 ] && t_fired=$(utc)
     kernel_state; after=$(kernel_state_json)
     local rdir_after; rdir_after=$(device_runtime_dir || true)
     local log; log=$(device_log || true)
@@ -213,7 +214,7 @@ scenario_watchdog_failure() {
         "$TMP/timer-wrap.sh" "$cmd" >"$dir/timer.log" 2>&1 ||
         { fail "W2: cannot arm the timer"; return; }
     wait_until 90 log_grew || { fail "W2: the one-shot timer never ran the cleanup"; return; }
-    wait_until 30 timer_gone || { fail "W2: the timer unit is still active"; return; }
+    wait_until 30 timer_gone sadr-r2-wd.timer || { fail "W2: the timer unit is still active"; return; }
     sleep 1
     kernel_state
     local after=$KS_OWNED timer_after=$KS_TIMER
@@ -235,7 +236,7 @@ scenario_watchdog_failure() {
         { echo "  the device log does not record the failure"; ok=0; }
     [ "$KS_FOREIGN_RULES" -eq 5 ] || { echo "  protected rules changed: $KS_FOREIGN_RULES"; ok=0; }
     # A consumed one-shot must not be presented as armed: nothing will fire again.
-    local state_now; state_now=$(timer_state)
+    local state_now; state_now=$(timer_state sadr-r2-wd.timer)
     case "$state_now" in */active) echo "  timer re-armed unexpectedly"; ok=0 ;; esac
 
     # With the fault cleared, the same deployed cleanup recovers the state: the

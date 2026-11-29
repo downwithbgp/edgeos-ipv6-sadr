@@ -565,5 +565,75 @@ else
     bad "recovery disarm is not consolidated or RECOVERY_FAILED is missing"
 fi
 
+# ---- the recovery verdict requires both verifiers ----------------------------
+# A single passing verifier used to be enough: a failed or unavailable
+# independent check then disarmed the watchdog and removed the runtime directory
+# (the I-4 shape). Both must pass.
+# shellcheck disable=SC2016 # literal shell pattern being matched
+if grep -Fq 'if [ "$vrc" -ne 0 ] || [ "$irc" -ne 0 ]; then' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "the recovery verdict requires both the device-local and independent verifiers"
+else
+    bad "recovery accepts a single passing verifier"
+fi
+# shellcheck disable=SC2016 # literal shell pattern being matched
+if grep -Fq 'bash "$verifier" "--$mode" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" "$DEST"' \
+    "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "the independent verifier is called with the adapter's own envelope"
+else
+    bad "the independent verifier is not given the adapter's envelope"
+fi
+
+# ---- the independent verifier checks the envelope it is given -----------------
+# A hard-coded envelope silently verifies the wrong objects once the controller
+# /64 differs from the recorded one, and returns a false PASS.
+mkdir -p "$TMP/sshbin"
+cat >"$TMP/sshbin/ssh" <<'EOF'
+#!/bin/bash
+: >"$CAPTURE_ARGS"
+: >"$CAPTURE_STDIN"
+for a in "$@"; do printf '%s
+' "$a" >>"$CAPTURE_ARGS"; done
+cat >"$CAPTURE_STDIN"
+exit 0
+EOF
+chmod +x "$TMP/sshbin/ssh"
+CAPTURE_ARGS="$TMP/vargs" CAPTURE_STDIN="$TMP/vstdin" \
+    PATH="$TMP/sshbin:$PATH" SADR_QUAL_ROUTER=ubnt@test SADR_QUAL_SSH_KEY=k \
+    SADR_QUAL_KNOWN_HOSTS=kh \
+    bash "$ROOT/qualification/adapters/r2-verify-clean.sh" --owned \
+    fd42:beef::7 21044 21045 10177 fd42:beef::a2 >/dev/null 2>&1 || true
+if grep -q "SELECTOR='fd42:beef::7'" "$TMP/vargs" &&
+    grep -q "LOOKUP_PREF='21044'" "$TMP/vargs" &&
+    grep -q "TERMINAL_PREF='21045'" "$TMP/vargs" &&
+    grep -q "TABLE='10177'" "$TMP/vargs" &&
+    grep -q "DEST='fd42:beef::a2'" "$TMP/vargs" &&
+    grep -Fq 'DEST_NET=' "$TMP/vstdin"; then
+    ok "the independent verifier uses the envelope it is given"
+else
+    bad "the independent verifier ignores the envelope it is given"
+fi
+rc=0
+PATH="$TMP/sshbin:$PATH" SADR_QUAL_ROUTER=ubnt@test SADR_QUAL_SSH_KEY=k \
+    SADR_QUAL_KNOWN_HOSTS=kh \
+    bash "$ROOT/qualification/adapters/r2-verify-clean.sh" --owned \
+    'x;rm -rf /' 21030 21031 10001 fd42:900::a2 >/dev/null 2>&1 || rc=$?
+if [ "$rc" -eq 2 ]; then
+    ok "the independent verifier rejects an invalid envelope parameter"
+else
+    bad "the independent verifier accepted an invalid envelope parameter (rc=$rc)"
+fi
+
+# ---- a route-get transport failure is not a terminal verdict ----------------
+# `ip route get` exits 2 for an unreachable route. Any other status (255 from a
+# dead SSH) must be treated as an unreadable state; its text must never be
+# parsed as "unreachable", or RI-1 would be violated in the verification path.
+# shellcheck disable=SC2016 # literal shell patterns being matched
+if grep -Fq 'terminal-guarded lookup read failed (rc=$grc)' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'terminal rejection read failed (rc=$rrc)' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "a route-get transport failure is not read as a terminal verdict"
+else
+    bad "a route-get transport failure can be read as a terminal verdict"
+fi
+
 echo "r2 tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

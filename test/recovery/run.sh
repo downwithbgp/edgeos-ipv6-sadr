@@ -188,7 +188,7 @@ run_af() {
         fail "A-F result evidence ($(tail -2 "$EVID/af-check.log" | tr '\n' ' '))"
     fi
     if ! assert_no_owned; then fail "A-F independent kernel state: owned state remains"; fi
-    if timer_active; then fail "A-F watchdog still active after recovery"; fi
+    if timer_active sadr-r2-cleanup.timer; then fail "A-F watchdog still active after recovery"; fi
     if verifier --post >"$EVID/af-verifier-post.log" 2>&1; then
         pass "A-F main/provider/terminal/restoration and positive absence"
     else
