@@ -253,10 +253,30 @@ Commits in the phase: `6a1e959` (path/timing correction), `1c2f2c6` (standalone 
 
 Local evidence at `c3e207f`: `make test` green (lint, unit, qualification r2 30/0, identity 14/0,
 manifest 4/4). The executed R2 binding was adapter `95451fb1…`, cleanup `eaecdf25…`, install
-`841a1c9f…`, manifest `315f27a1…`; the corrected binding for any future authorization is adapter
-`331c55da…`, cleanup/install unchanged, manifest `52adfe0d…`. The consumed authorization is
+`841a1c9f…`, manifest `315f27a1…`; the corrected binding at the VI-F time was adapter `331c55da…`/manifest `52adfe0d…`; it is superseded by §15 (adapter `da5ac10c…`/manifest `5baf0326…`). The consumed authorization is
 `docs/r2-authorization-vif.json` (`status: retired`, consumed 2026-11-28T22:37:39Z).
 
 Acceleration remains **UNKNOWN** for the lab-VXLAN path; G1d remains release-blocking; R3 is not
 ready because the provider-table and terminal-guard evidence does not exist. PR #1 remains draft
 and unmerged; no tag or release was published.
+
+## 15. Phase VI-G runs (one renewed R2 attempt; stage B failure and exact recovery)
+
+Phase VI-G executed one renewed R2 session under an 180 s authorization. Stage A passed; stage B
+failed on a harness sequencing defect (the source-specific route-get was checked before the lookup
+rule, with the terminal rule present). The teardown falsely passed with an uninitialized
+`RULE_ABSENT`, stopped the 150 s watchdog and removed the runtime directory while the terminal rule
+and both table routes remained. The exact manual recovery restored the state; the after-snapshot at
+23:52:22Z is outside the 23:51:15Z horizon and 23:51:45Z window, so cleanup/deadline compliance
+failed for the run. The authorization is retired; no retry was made.
+
+| Trigger | Run | Result |
+|---|---|---|
+| (to be recorded after the push) | | |
+
+Local evidence: `make test` green (r2 37/0, identity 14/0, manifest 4/4). The executed binding was
+adapter `8f79b42…`/manifest `f6674d75…`; the corrected binding for a future authorization is adapter
+`da5ac10c…`, profile `20dc2cbb…`, cleanup/install unchanged, manifest `5baf0326…`. The historical
+VI-F verifier failure remains in `phase-vi-f/README.md`; the VI-G verifier used the unified explicit
+SSH context and returned 0 after the exact manual recovery. Acceleration remains UNKNOWN; G1d
+release-blocking; R3 not ready; PR #1 draft and unmerged; no tag or release.

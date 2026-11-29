@@ -174,6 +174,9 @@ mismatch. A structural regression guard in
 **not** covered by the consumed authorization; a fresh authorization must bind it. The correction
 is verified by inspection and the structural guard; the command has not been executed on the
 target since the failed attempt, so its device behavior is unproven until the next authorized run.
+Phase VI-G later corrected the same harness again; the current corrected binding for a future
+authorization is adapter `da5ac10c…bc5f5`/manifest `5baf0326…c746` (Phase VI-G §7), not the VI-F
+values above.
 
 ## 10. VI-D SIGPIPE clarification
 
@@ -197,15 +200,20 @@ reclassified. This is a documentation clarification only; R1 was not repeated.
 The executed adapter and manifest are the ones bound by the retired authorization. The corrected
 manifest re-freezes the transfer fix and the unchanged cleanup/install helpers.
 
+Phase VI-G later corrected the same harness again (stage B ordering, teardown state, whole-run
+timeout); the current corrected binding for a future authorization is manifest
+`5baf0326…c746`/adapter `da5ac10c…bc5f5` (Phase VI-G §7). The table above is the VI-F-time binding,
+not a current claim.
+
 ## 12. R3 readiness
 
 **R3 is not ready.** The narrow R3 request is contingent on R2 establishing provider selection and
 the terminal guard; neither was exercised. The prerequisites are now:
 
-1. the correction is verified by inspection and the structural guard (`r2` suite 30/0); the
+1. the correction is verified by inspection and the structural guard (`r2` suite 37/0 at the current corrected suite); the
    command has not been executed on the target, so device behavior is unproven until the next
    authorized run;
-2. issue a fresh authorization bound to manifest `52adfe0d…d6dd`, the same target identity and the
+2. issue a fresh authorization bound to manifest `5baf0326…c746` (current corrected manifest at Phase VI-G), the same target identity and the
    same approved resource manifest;
 3. execute R2 exactly once under that authorization, this time reaching B-F;
 4. only after R2 passes, reconsider the R3 request and its timing model.

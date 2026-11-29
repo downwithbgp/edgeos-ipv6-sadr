@@ -22,7 +22,9 @@
   "execution_manifest": "docs/r1-execution-manifest.json",
   "execution_manifest_sha256": "f6674d75831efac288dede1702a086a63832593376e1807d07c1d753ab7a45f6",
   "topology": "production ER-X over the existing permitted lab VXLAN vxlan900/vxlan900c; explicit controller interface/gateway override; no firewall change",
-  "status": "active",
+  "status": "retired",
   "timing_policy": "not_before is the actual UTC time of explicit operator execution initiation; not_after = not_before + 600 s; the production mutation window is at most 180 s including cleanup; device watchdog recovery is no later than 150 s from the mutation boundary with the final 30 s controller reserve; the deadline begins at the first production mutation or privileged temporary router-side deployment and is not extended; no automatic renewal or unattended future execution",
-  "consumption_policy": "consumed at the first production mutation or deployment of privileged temporary router-side execution infrastructure; strictly non-mutating preflight failures do not consume; no automatic mutating retry"
+  "consumption_policy": "consumed at the first production mutation or deployment of privileged temporary router-side execution infrastructure; strictly non-mutating preflight failures do not consume; no automatic mutating retry",
+  "consumed_utc": "2026-11-28T23:48:45Z",
+  "consumption_note": "Consumed by the single Phase VI-G R2 attempt at the production mutation boundary. Stage A passed; stage B failed on a harness pre-lookup route-get check; the initial teardown falsely passed and left the terminal rule and both table routes, which were removed by the exact manual recovery (unicast, guard, terminal last); the exercised adapter was 8f79b42.... The external verifier passed after recovery. Not reusable; a fresh authorization bound to the corrected manifest is required."
 }

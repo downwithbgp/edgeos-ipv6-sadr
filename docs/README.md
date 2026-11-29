@@ -12,6 +12,7 @@
 | [`phase-vi-d/README.md`](phase-vi-d/README.md) | Phase VI-D: complete R1 A/B/A, acceleration compatibility boundary, G1a–G1e/G2, request C and R2 request |
 | [`phase-vi-e/`](phase-vi-e/) | Phase VI-E: R1 evidence-based closure, harness result-handling corrections, narrowed R2 implementation and its execution-gate report, compatibility failure-scenario review and refined request C |
 | [`phase-vi-f/`](phase-vi-f/) | Phase VI-F: management/topology/baseline restoration, measured timing, one renewed R2 attempt (deploy failure, verified cleanup, no retry), corrected manifest and R3 readiness |
+| [`phase-vi-g/`](phase-vi-g/) | Phase VI-G: one renewed R2 attempt (stage A pass, stage B harness failure), exact manual recovery and verified restoration, corrected stage-B/teardown harness and manifest; R3 still not ready |
 | [`investigation/2026-11-27-platform-investigation.md`](investigation/2026-11-27-platform-investigation.md) | Read-only EdgeOS 3.0.1 / ER-X platform evidence |
 | [`investigation/2026-11-27-experiments.md`](investigation/2026-11-27-experiments.md) | Generic-Linux packet-path experiments and candidate-B falsification |
 | [`testing-strategy.md`](testing-strategy.md) | Unit, netns, emulated EdgeOS and hardware qualification layers |

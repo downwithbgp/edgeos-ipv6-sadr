@@ -48,19 +48,20 @@ Code head at the end of Phase VI-E: `d26a11b`, plus this document's commit.
 
 Corrected executable binding for a future R2 authorization (from
 `docs/r1-execution-manifest.json`, manifest
-`52adfe0da49a5708f385e2f8dc15a6b9d6c1741c8d5d139bad3475b519a3d6dd`):
+`5baf0326dd81dde89a12df35a6aba35aef9f87116c34d55d27212684e2c3c746`):
 
 ```
-331c55da360d70afd8e474c89b7821c15290bd58645f7256e38720b36c65638e  qualification/adapters/r2-canary.sh
+da5ac10c57da699104432d7139b16c209c14ca238c294155114b3cdf604bc5f5  qualification/adapters/r2-canary.sh
 841a1c9f364ac3d4d1a127333f11c883dabcf552e8a423033b1a76d9887e737a  qualification/adapters/r2-install.sh
 eaecdf2511c5a9a33be413523da3b5fac2e4d4c71545f8c1e2f8ca7b4da3569e  qualification/adapters/r2-cleanup.sh
 7de3a096e4f68e4f52f8712138f768a0438134d149f4b27a207b9a28460f8942  qualification/lib/probes.sh
 9e6ed7266ad9e57ddc5e1353815098fe50c63e7ec339ac00410413fd17adb134  qualification/adapters/r1-canary.sh
 ```
 
-The single Phase VI-F R2 attempt used the retired authorization's binding (manifest
-`315f27a1…`, `r2-canary.sh` `95451fb1…`); it failed at deploy before the provider-table stage. The
-corrected manifest is **not** an executed or authorized binding. No provider-table result is claimed.
+The Phase VI-G R2 attempt used the retired authorization's binding (manifest `f6674d75…`,
+`r2-canary.sh` `8f79b42…`); stage A passed, stage B failed before the provider probes, and
+cleanup/deadline compliance failed for that run. The corrected manifest is **not** an executed or
+authorized binding. No provider-table qualification is claimed.
 
 Local gates at each commit: `make test` green (unit 642 assertions, qualification cleanup 33/0,
 r2 22/0, identity 14/0, manifest 4/4), `make lint` clean, shellcheck clean, documentation-address

@@ -3,10 +3,10 @@
 **Status:** request only. **NOT AUTHORIZED, NOT EXECUTED.** R3 execution is outside the Phase VI-E
 scope freeze. Nothing in this document has been performed.
 
-**R3 is not ready (Phase VI-F):** the renewed R2 attempt did not complete. Its deploy stage failed
-before stages B-F, so the provider-table selection and terminal-guard evidence that R3 is contingent
-on does not exist. A corrected R2 run under a fresh authorization is required before this request can
-be reconsidered.
+**R3 is not ready (Phase VI-G):** the renewed R2 attempt completed stage A but failed at stage B on a
+harness sequencing defect; the provider-table probes and the table-level terminal rejection were not
+produced. A corrected R2 run under a fresh authorization is required before this request can be
+reconsidered.
 
 ## 1. Why R3, and why it is contingent
 
