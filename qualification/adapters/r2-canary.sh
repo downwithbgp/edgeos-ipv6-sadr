@@ -616,7 +616,7 @@ PY
 
 # ---- device state, batched into one round trip ------------------------------
 # Every stage needs the same three reads. Batching them keeps the run inside the
-# 120 s window without dropping a single check.
+# authorized window without dropping a single check.
 RULES_NOW=""
 TABLE_NOW=""
 ROUTEGET_NOW=""
@@ -899,7 +899,7 @@ stage_b() {
     # Activate the source-specific lookup before the source-specific route-get:
     # the terminal rule installed above would otherwise reject the probe.
     install_step lookup
-    device_snapshot || fail device_mutation "state read failed after the provider routes"
+    device_snapshot || fail device_mutation "state read failed after the provider routes and lookup"
     printf '%s\n' "$TABLE_NOW" | grep -q "proto 194" ||
         fail device_mutation "table $TABLE does not show proto 194 routes"
     printf '%s\n' "$ROUTEGET_NOW" | grep -q " via $PROVIDER_VIA" ||
@@ -909,6 +909,8 @@ stage_b() {
     [ "$(count_at "$LOOKUP_PREF")" -eq 1 ] || fail device_mutation "lookup rule not installed"
     [ "$(body_at "$LOOKUP_PREF")" = "from $SELECTOR lookup $TABLE" ] ||
         fail device_mutation "unexpected lookup rule body: $(body_at "$LOOKUP_PREF")"
+    [ "$(count_at "$TERMINAL_PREF")" -eq 1 ] ||
+        fail device_mutation "terminal rule not retained after the lookup activation"
 
     local l0 c0 e3_before e2_before
     l0=$(count_listener "$SELECTOR")
