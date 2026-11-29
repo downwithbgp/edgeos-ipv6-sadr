@@ -1,0 +1,47 @@
+{
+  "schema": "sadr-qualification-authorization/1",
+  "record_kind": "unsigned-candidate",
+  "status": "candidate",
+  "activated": false,
+  "note": "UNSIGNED CANDIDATE ONLY. This record is not an authorization and must not be activated, consumed, copied into a grant, or used to execute anything on the production ER-X. It exists so the maintainer can review one concrete, manifest-bound proposal after the Phase VI-H off-device qualification. No not_before/not_after window is set, because no execution is authorized and none may be inferred.",
+  "candidate_for": "a future R2 provider-table recovery qualification on the previously identified production ER-X, if and when the maintainer signs a separate authorization",
+  "phase": "VI-H",
+  "authorization_reference": "none - unsigned candidate, not granted",
+  "approved_resource_manifest": "docs/phase-vi-e/r2-request.md section 2 (unchanged approved envelope, exactly these objects)",
+  "device_id": "Ubiquiti EdgeRouter",
+  "device_fingerprint": "0896090dabbf415be33b51fe09e1edad5605e65febb95db9293bbe6b2d667440",
+  "profile": "canary",
+  "target_class": "production",
+  "test_ids": [
+    "R2-provider-table"
+  ],
+  "max_duration_seconds": 180,
+  "device_deadline_seconds": 150,
+  "controller_reserve_seconds": 30,
+  "approved_mutation_scope": "unchanged from the approved Phase VI-E envelope: synthetic source fd42:901::a1/128; provider table 10001; lookup rule from fd42:901::a1 lookup 10001 pref 21030; terminal rule from fd42:901::a1 unreachable pref 21031; one unicast route fd42:900::a2/128 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 in table 10001; one unreachable default metric 4096 proto 194 in table 10001; maximum production mutation window 180 s including cleanup; no main-table, table 10000, second provider table, router interface, firewall, offload, package, BGP, table 41913 or rules 10410-10414 change",
+  "recovery": "device-local systemd-run watchdog armed with the remaining time to 150 s from the mutation boundary (2 s scheduling allowance), retaining the final 30 s controller reserve; r2-cleanup.sh ordered deletion (lookup, unicast, table guard, terminal last) with exact-match refusal of foreign state, no blanket flush and idempotent steps; the recovery verdict requires BOTH the device-local --verify and the manifest-bound independent verifier; the watchdog and runtime directory are retained until both pass, and a failure reports RECOVERY_FAILED; runtime-directory cleanup restricted to the exact root-owned 0700 directory; no automatic experiment retry",
+  "artifact_sha256": "",
+  "adapter_sha256": "82c1c4ec969f46fee6c3df4ce7b078e019615c8c0dd1143a2a64c9622aa5e870",
+  "cleanup_sha256": "bdab87918ff58f69beac2bd061812f051a5016a30428e2a4043cc44df5c540d8",
+  "install_sha256": "841a1c9f364ac3d4d1a127333f11c883dabcf552e8a423033b1a76d9887e737a",
+  "verifier_sha256": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
+  "execution_manifest": "docs/r1-execution-manifest.json",
+  "execution_manifest_sha256": "ae20525186082f672ef1b0258555959ceb626ec13b4bf0e2ee2bb76248dd7ecc",
+  "topology": "production ER-X over the existing permitted lab VXLAN vxlan900/vxlan900c; explicit controller interface/gateway override; no firewall change",
+  "qualification_gates_met_offdevice": {
+    "real_kernel_A_to_F": "pass - main path, provider selection via fd42:900::a4, independent rejection by the table guard and by the terminal RPDB rule, provider restoration, full restoration; evidence docs/phase-vi-h/offdevice-qualification.md section 4",
+    "failure_injection_matrix": "26/26 - every mutation boundary plus the adversarial set, each verified by independent plain-kernel reads (section 6)",
+    "controller_loss_watchdog": "pass - SIGKILL after arm, the device timer alone removed exactly the owned state 69 s later inside the 70 s horizon; foreign state preserved; delayed install refused (section 7)",
+    "independent_review": "completed; blocking and implementation-affecting findings corrected with regressions demonstrated against the pre-correction tree (section 8)",
+    "manifest_frozen_and_verified": "ae20525186082f672ef1b0258555959ceb626ec13b4bf0e2ee2bb76248dd7ecc"
+  },
+  "not_qualified": [
+    "target EdgeOS userspace: the off-device evidence is generic Linux (systemd 255, kernel 6.8); the target runs systemd 232 with UBNT userspace, so timer accuracy, flock semantics and ribd/nsm interaction remain unqualified",
+    "the FIB-table fix is keyed to this kernel/iproute2 rendering of the missing-table message; the target's 4.14/iproute2 rendering is unverified, and a mismatch would fail closed with RECOVERY_FAILED and no automatic retry",
+    "bounded device-local recovery retries are feasible and demonstrated but NOT adopted; adopting them changes this binding and needs a maintainer decision",
+    "none of this is target qualification of the watchdog"
+  ],
+  "timing_policy": "unset. Any future grant must set not_before to the actual operator execution initiation, not_after = not_before + 600 s, a maximum 180 s production mutation window including cleanup, and a device watchdog no later than 150 s from the mutation boundary with the final 30 s controller reserve; deadlines are never extended and there is no automatic renewal or unattended execution.",
+  "consumption_policy": "not applicable - this record cannot be consumed. A future grant is consumed at the first production mutation or deployment of privileged temporary router-side infrastructure; strictly non-mutating preflight failures do not consume it.",
+  "production_state_untouched": "no production RPDB/table mutation, no privileged recovery deployment, no production timer or fault injection, no package installation, no firewall/offload/BGP change, no reboot, no migration; table 41913 and rules 10410-10414 were never touched; PR #1 remains draft and unmerged; no tag or release was published"
+}

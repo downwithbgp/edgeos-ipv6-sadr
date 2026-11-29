@@ -1,8 +1,10 @@
 # Phase VI-H — Recovery safety incident and qualification
 
-**Status:** incident classified; recovery invariants RI-1–RI-7 established; the recovery architecture is
-being consolidated into one explicit state machine; the off-device recovery qualification is the
-acceptance gate. **No production mutation is authorized or performed in this phase.**
+**Status:** incident classified; RI-1–RI-7 implemented as one recovery state machine; the mandatory
+off-device qualification is complete — real-kernel A–F, a 26-scenario failure-injection matrix,
+controller-loss watchdog recovery and an independent recovery-focused review, with its findings
+corrected and re-verified. An unsigned R2 authorization **candidate** exists; nothing is activated.
+**No production mutation is authorized or performed in this phase.**
 
 The Phase VI-G execution evidence and artifact hashes are preserved and are not reclassified by
 later code corrections. The corrected binding `5baf0326…` is a review candidate, not an accepted
@@ -131,3 +133,35 @@ or fault injection, no package installation, no firewall/offload/BGP change, no 
 migration, no new active production authorization. Table `41913` and rules `10410–10414` remain
 protected. R3 is not authorized. PR #1 stays draft; no tag or release. G1d and G2 remain
 release-blocking. The phase stops at the maintainer review gate.
+
+## 8. Qualification outcome (vih07)
+
+The off-device qualification required by the maintainer instruction is complete. Details and the raw
+numbers are in `docs/phase-vi-h/offdevice-qualification.md`; the harness is `test/recovery/` and the
+evidence is retained outside the repository (`$TMPDIR/vih-e2e-evidence/`).
+
+| Gate | Result |
+|---|---|
+| Real kernel, reviewed scripts, simulated transport | target and controller network namespaces, real RPDB/table/VXLAN, the actual installer/adapter/cleanup/verifier; the transport preserves real exit statuses |
+| A–F | pass: main path, provider selection via `fd42:900::a4`, independent rejection by the table guard and by the terminal rule, provider restoration, full restoration with verified absence |
+| Failure-injection matrix | 26/26: every mutation boundary plus transport loss, SIGPIPE, SIGTERM/SIGKILL, partial and concurrent cleanup, foreign objects, failed/malformed/empty reads, a broken deployed cleanup, an unavailable independent verifier, empty recovery variables, expired deadline and closed window |
+| Controller-loss watchdog | pass: SIGKILL after arm; the device timer alone removed exactly the owned state 69 s later, inside the 70 s horizon; foreign state preserved; delayed install refused; durable device-log evidence retained |
+| Watchdog failure semantics | verified: a failed one-shot is reported as failed, consumed and no longer capable of executing; it is never presented as an armed, effective mechanism |
+| Bounded device-local retries | investigated and demonstrated feasible with every required property; **not adopted** — adopting them changes the reviewed binding and needs a maintainer decision |
+| Independent review | completed; 2 blocking evidence findings and 3 implementation defects corrected, with regressions demonstrated failing against the pre-correction tree |
+| Frozen binding | manifest `ae20525186082f672ef1b0258555959ceb626ec13b4bf0e2ee2bb76248dd7ecc`, adapter `82c1c4ec…`, cleanup `bdab8791…`, install `841a1c9f…`, verifier `565fd0df…` |
+
+**Explicitly not qualified:** target EdgeOS userspace (the evidence is generic Linux — systemd 255,
+kernel 6.8 — against the target's systemd 232 with UBNT userspace), the target's own rendering of the
+missing-FIB-table message, and any target-specific watchdog behaviour. None of this is target
+qualification.
+
+**Authorization boundary held:** no production RPDB/table mutation, no privileged recovery
+deployment, no production timer, no production fault injection, no package/firewall/offload/BGP/
+reboot/migration; table `41913` and rules `10410–10414` were never touched; R2 was not renewed and R3
+was not executed; PR #1 stays draft and unmerged; no tag or release.
+
+**Open:** the maintainer decision on bounded retries (§7.4 of the qualification document) and the
+separate question of whether to sign an R2 authorization. The candidate
+`docs/r2-authorization-vih-candidate.json` is unsigned, has no timing window, is marked
+`activated: false`, and must not be used to execute anything.
