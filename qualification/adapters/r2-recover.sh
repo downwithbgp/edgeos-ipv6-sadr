@@ -104,12 +104,23 @@ kill_tree() {
     _kt_list=" $_kt_root "
     while :; do
         _kt_new=""
-        for _kt_dir in /proc/[0-9]*; do
-            _kt_p=${_kt_dir#/proc/}
+        # One snapshot per iteration: scanning /proc with awk per pid cost more
+        # than the attempt it was bounding.
+        _kt_snap=$(ps -eo pid=,ppid= 2>/dev/null) || _kt_snap=""
+        if [ -z "$_kt_snap" ]; then
+            _kt_snap=$(for _kt_dir in /proc/[0-9]*; do
+                _kt_p=${_kt_dir#/proc/}
+                _kt_pp=$(awk '{print $4}' "$_kt_dir/stat" 2>/dev/null)
+                printf '%s %s\n' "$_kt_p" "$_kt_pp"
+            done)
+        fi
+        while read -r _kt_p _kt_pp; do
+            [ -n "$_kt_p" ] || continue
             case "$_kt_list" in *" $_kt_p "*) continue ;; esac
-            _kt_ppid=$(awk '{print $4}' "$_kt_dir/stat" 2>/dev/null)
-            case "$_kt_list" in *" $_kt_ppid "*) _kt_new="$_kt_new $_kt_p" ;; esac
-        done
+            case "$_kt_list" in *" $_kt_pp "*) _kt_new="$_kt_new $_kt_p" ;; esac
+        done <<KTEOF
+$_kt_snap
+KTEOF
         [ -n "$_kt_new" ] || break
         _kt_list="$_kt_list$_kt_new"
     done
