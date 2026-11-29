@@ -635,5 +635,33 @@ else
     bad "a route-get transport failure can be read as a terminal verdict"
 fi
 
+# ---- the runtime-directory guard requires exact identity --------------------
+# A prefix match accepted "sadr-r2-1-2/../evil" and friends; the reviewed guard
+# requires the exact directory shape directly under the approved root.
+guard_ok=1
+for bad in "/run/sadr-r2-1-2/../evil" "/run/other/sadr-r2-1-2" "/run/sadr-r2-1-2x" \
+    "/run/sadr-r2-1" "/tmp/sadr-r2-1-2"; do
+    rc=0
+    SADR_RUN_ROOT=/run bash "$ROOT/qualification/adapters/r2-cleanup.sh" --runtime-dir "$bad" \
+        >/dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || { guard_ok=0; echo "  accepted or mis-rejected: $bad (rc=$rc)" >&2; }
+done
+if [ "$guard_ok" -eq 1 ]; then
+    ok "the runtime-directory guard requires exact identity under the approved root"
+else
+    bad "the runtime-directory guard accepts an inexact path"
+fi
+
+# ---- a capture read failure is not a zero-packet observation ----------------
+# shellcheck disable=SC2016 # literal shell patterns being matched
+if grep -Fq 'pcap_read()' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'CAPTURE_ERROR' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    ! grep -Fq 'tcpdump -nn -r "$OUT/$1.pcap" 2>/dev/null | grep -c "$2" || true' \
+        "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "a failed capture read is a qualification failure, not a zero count"
+else
+    bad "capture reads can still be converted into a zero count"
+fi
+
 echo "r2 tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

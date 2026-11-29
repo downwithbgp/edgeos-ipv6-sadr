@@ -109,6 +109,20 @@ CTRLERR="$OUT/controller.err"
 
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# valid_rundir PATH: the exact expected directory identity. Absolute, no "..",
+# directly under the approved runtime root, the reviewed name shape, and not a
+# symlink. Used before any removal decision.
+valid_rundir() {
+    local p=${1:-} b
+    case "$p" in /*) ;; *) return 1 ;; esac
+    case "$p" in *..*) return 1 ;; esac
+    [ "$(dirname "$p")" = "/run" ] || return 1
+    b=$(basename "$p")
+    printf '%s' "$b" | grep -Eq '^sadr-r2-[0-9]+-[0-9]+$' || return 1
+    [ -L "$p" ] && return 1
+    return 0
+}
+
 trap '' PIPE
 
 # ---- timing model ----------------------------------------------------------
@@ -775,10 +789,46 @@ containment_check() {
 
 # ---- probes ----------------------------------------------------------------
 count_listener() { sadr_count_src "$LISTEN_LOG" "$1"; }
-count_pcap() { # capture-name pattern
-    tcpdump -nn -r "$OUT/$1.pcap" 2>/dev/null | grep -c "$2" || true
+# A capture read is evidence, never a best-effort count. A missing, empty,
+# unparseable or no-longer-running capture is a qualification failure: otherwise
+# a failed read is indistinguishable from a genuine zero-packet observation
+# (the acknowledged Phase VI-H defect).
+CAPTURE_ERROR=""
+pcap_read() { # capture-name -> prints the decoded capture; non-zero when untrusted
+    local cap=$1 file="$OUT/$1.pcap" out rc=0 pid=""
+    CAPTURE_ERROR=""
+    if [ ! -f "$file" ]; then CAPTURE_ERROR="capture $cap is missing"; return 5; fi
+    if [ ! -s "$file" ]; then CAPTURE_ERROR="capture $cap is empty"; return 5; fi
+    out=$(tcpdump -nn -r "$file" 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        CAPTURE_ERROR="capture $cap is unparseable (rc=$rc): $(printf '%s' "$out" | tail -c 200)"
+        return 5
+    fi
+    case "$cap" in
+        e1) pid=${E1_PCAP:-} ;;
+        e2) pid=${E2_PCAP:-} ;;
+        e3) pid=${E3_PCAP:-} ;;
+    esac
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        CAPTURE_ERROR="capture $cap process is no longer running"
+        return 5
+    fi
+    printf '%s\n' "$out"
+}
+pcap_count() { # capture-name pattern
+    local out n
+    out=$(pcap_read "$1") || return 5
+    n=$(printf '%s\n' "$out" | grep -c "$2" || true)
+    printf '%s\n' "$n"
+}
+count_pcap() { # capture-name pattern: an untrusted read fails the qualification
+    local n
+    n=$(pcap_count "$1" "$2") || fail dataplane_evidence "$CAPTURE_ERROR"
+    printf '%s\n' "$n"
 }
 phase() { # tag match_n control_n
+    local e1_before e1_after expected
+    e1_before=$(count_pcap e1 '^[0-9]')
     ( ip netns exec "$NS_E1" python3 "$OUT/send.py" "$SELECTOR" "$DEST" "$PORT" \
         "$2" "$INTERVAL" "m-$1" "$HOPLIMIT" ) &
     local mpid=$!
@@ -786,6 +836,14 @@ phase() { # tag match_n control_n
         "$3" "$INTERVAL" "c-$1" "$HOPLIMIT"
     wait "$mpid"
     sleep 1
+    # Sender observation: the phase's datagrams must be visible at the source
+    # capture. Without it, a zero at the destination could just mean nothing was
+    # sent, which is not evidence of rejection.
+    e1_after=$(count_pcap e1 '^[0-9]')
+    expected=$(( $2 + $3 ))
+    [ $((e1_after - e1_before)) -ge "$expected" ] ||
+        fail dataplane_evidence \
+            "phase $1: the source capture saw $((e1_after - e1_before)) of $expected sent datagrams"
 }
 
 verify_ingress() { # label
@@ -1114,6 +1172,10 @@ cleanup_local() {
         [ -n "$pid" ] && kill "$pid" 2>/dev/null
     done
     wait 2>/dev/null
+    # Kernel drop counters are recorded with the evidence where the capture
+    # tool reports them (tcpdump prints its statistics when it exits).
+    CAPTURE_STATS=$(grep -hE 'packets (captured|received by filter|dropped by kernel)' "$SUBLOG" 2>/dev/null |
+        tr '\n' ';' || true)
     for ns in "$NS_E1" "$NS_E2" "$NS_E3"; do
         [ -n "$ns" ] || continue
         ip netns del "$ns" 2>"$CTRLERR"
@@ -1147,10 +1209,7 @@ cleanup_local() {
 # and never recurses.
 safe_runtime_dir_remove() {
     local meta rc=0
-    case "$RUNDIR" in
-        /run/sadr-r2-[0-9]*-[0-9]*) ;;
-        *) return 2 ;;
-    esac
+    valid_rundir "$RUNDIR" || return 2
     meta=$(rsudo "stat -c '%u %a' '$RUNDIR'" 2>/dev/null) || return 3
     [ "$meta" = "0 700" ] || return 3
     rsudo "find '$RUNDIR' -mindepth 1 -maxdepth 1 -type f -exec rm -f {} +" >/dev/null 2>&1 || rc=4
@@ -1334,16 +1393,13 @@ recovery_run() {
 
 teardown_device() {
     [ "$DEVICE_CLEANED" -eq 1 ] && return 0
-    case "$RUNDIR" in
-        /run/sadr-r2-[0-9]*-[0-9]*) ;;
-        *)
-            DEVICE_CLEANUP_STATUS=fail
-            DEVICE_CLEANUP_DETAIL="unexpected runtime-directory path: $RUNDIR"
-            RUNDIR_CLEANUP_STATUS=fail
-            RUNDIR_CLEANUP_DETAIL="refused unexpected path"
-            return 1
-            ;;
-    esac
+    if ! valid_rundir "$RUNDIR"; then
+        DEVICE_CLEANUP_STATUS=fail
+        DEVICE_CLEANUP_DETAIL="unexpected runtime-directory identity: $RUNDIR"
+        RUNDIR_CLEANUP_STATUS=fail
+        RUNDIR_CLEANUP_DETAIL="refused unexpected path"
+        return 1
+    fi
     stage_enter device_teardown "positive recovery verification, then watchdog and runtime teardown"
     local rrc=0
     recovery_run || rrc=$?
@@ -1447,6 +1503,7 @@ write_result() {
     add_env RESULT_RECOVERY_FAILURE "$RECOVERY_FAILURE"
     add_env RESULT_RECOVERY_DETAIL "$RECOVERY_DETAIL"
     add_env RESULT_DEADLINE_BREACH "$DEADLINE_BREACH_SECONDS"
+    add_env RESULT_CAPTURE_STATS "${CAPTURE_STATS:-}"
     add_env RESULT_TS_BOUNDARY "$BOUNDARY_UTC"
     add_env RESULT_TS_WATCHDOG_ARMED "$TS_WATCHDOG_ARMED_UTC"
     add_env RESULT_TS_LAST_MUTATION "$TS_LAST_MUTATION_UTC"
@@ -1660,6 +1717,7 @@ result = {
         "deadline_seconds": env_int("RESULT_DEADLINE"),
         "timer_accuracy": env("RESULT_TIMER_ACCURACY"),
         "adapter_sha256": env("RESULT_ADAPTER_SHA"),
+        "capture_stats": env("RESULT_CAPTURE_STATS"),
         "controller_interface": env("RESULT_INTERFACE"),
         "gateway": env("RESULT_GATEWAY"),
         "prefix": env("RESULT_PREFIX"),

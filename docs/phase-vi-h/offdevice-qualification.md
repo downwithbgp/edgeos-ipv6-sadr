@@ -73,7 +73,7 @@ provider endpoint e3 capture:     2 selector datagram(s)
 Captures are taken by `tcpdump` on the two endpoints' macvlan interfaces, i.e. outside the adapter's
 own result processing.
 
-## 4. A–F result (2026-11-29T03:14:08Z–03:14:22Z)
+## 4. A–F result (2026-11-29T04:00:25Z–04:00:41Z)
 
 `verdict: pass` (experiment, orchestration, device cleanup, local cleanup); independent `--post`
 verifier passed; owned state absent, protected state intact.
@@ -95,13 +95,13 @@ dataplane probe runs only after the lookup is in place.
 Recovery timestamps recorded (RI-7), from `recovery.json`:
 
 ```
-mutation_boundary 03:14:13Z   watchdog_armed 03:14:13Z   last_mutation 03:14:18Z
-recovery_started  03:14:19Z   absence_verified 03:14:20Z runtime_removed 03:14:21Z
-watchdog_teardown 03:14:21Z   final_verification 03:14:21Z
+mutation_boundary 04:00:30Z   watchdog_armed 04:00:31Z   last_mutation 04:00:35Z
+recovery_started  04:00:37Z   absence_verified 04:00:38Z runtime_removed 04:00:39Z
+watchdog_teardown 04:00:39Z   final_verification 04:00:39Z
 ```
 
 In A–F the teardown is controller-initiated with the watchdog armed: the recovery completed at
-`03:14:20Z`, 83 s inside the `03:15:43Z` device horizon. Recovery driven **only** by the timer after
+`04:00:38Z`, 82 s inside the `04:02:00Z` device horizon. Recovery driven **only** by the timer after
 controller loss is the vih05 gate (§7).
 
 ## 5. Defect found by running against a real kernel
@@ -157,9 +157,18 @@ recorded `before` state is itself the state at injection.
 
 What the matrix establishes:
 
-1. **Every mutation boundary recovers.** A failure at any point between deployment and the last
-   removal still ends with verified-absent owned state, an inactive watchdog and no runtime
-   directory. This includes the boundary the Phase VI-G run failed at (stage B) and every later one.
+1. **Every recoverable mutation boundary recovers; every impossible one fails closed.** Where the
+   injected failure leaves recovery possible — after deployment, after watchdog activation, after
+   each of the four installs, during either withdrawal, during restoration, and on a transport loss
+   or controller death that the device timer or a retry can still complete — the run ends with
+   verified-absent owned state, an inactive watchdog and no runtime directory. Where recovery is
+   deliberately made impossible — a foreign object at an owned priority, an unreadable or malformed
+   device state, a broken deployed cleanup, an unavailable independent verifier, or an exhausted
+   retry budget — the run instead ends `RECOVERY_FAILED` with the watchdog still active and the
+   runtime directory retained. That is the *intended* outcome of those scenarios, not a recovery
+   success, and the two outcomes are kept distinct in the record (`adapter_recovery_verdict` plus the
+   independently observed kernel state). This includes the boundary the Phase VI-G run failed at
+   (stage B) and every later one.
 2. **Recovery stays armed when it cannot be verified.** Whenever owned state survives or cannot be
    read, the result is `RECOVERY_FAILED` with the watchdog **still active** and the runtime directory
    **retained**: no false success, and the recovery infrastructure is not destroyed while it is still

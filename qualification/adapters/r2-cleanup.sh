@@ -44,6 +44,14 @@ if [ "${1:-}" = "--runtime-dir" ]; then
         "$RUN_ROOT"/sadr-r2-[0-9]*-[0-9]*) ;;
         *) printf 'runtime-dir: refusing unexpected path %s\n' "$RUNDIR" >&2; exit 2 ;;
     esac
+    # Exact identity, not a prefix match: absolute, no "..", directly under the
+    # approved root, the reviewed name shape, and never a symlink.
+    case "$RUNDIR" in *..*) printf 'runtime-dir: refusing path with .. (%s)\n' "$RUNDIR" >&2; exit 2 ;; esac
+    [ "$(dirname "$RUNDIR")" = "$RUN_ROOT" ] ||
+        { printf 'runtime-dir: refusing path outside %s (%s)\n' "$RUN_ROOT" "$RUNDIR" >&2; exit 2; }
+    printf '%s' "$(basename "$RUNDIR")" | grep -Eq '^sadr-r2-[0-9]+-[0-9]+$' ||
+        { printf 'runtime-dir: refusing unexpected name (%s)\n' "$RUNDIR" >&2; exit 2; }
+    [ -L "$RUNDIR" ] && { printf 'runtime-dir: refusing symlink (%s)\n' "$RUNDIR" >&2; exit 3; }
     if [ ! -e "$RUNDIR" ]; then
         printf 'runtime-dir: %s already absent\n' "$RUNDIR" >&2
         exit 0
