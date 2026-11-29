@@ -192,7 +192,11 @@ run_adapter_scenario() { # NAME EXPECT INJECTION-DESCRIPTION [env ...]
         failed_retained) expect_failed_retained || ok=0 ;;
         teardown_failed) expect_teardown_failed || ok=0 ;;
     esac
-    if [ "$VERDICT" = "PASS" ] && [ ! -s "$dir/device-recovery-attempts.log" ]; then
+    # Evidence is required whenever a recovery attempt actually ran (the
+    # adapter logs "recovery attempts rc="). A failure before the recovery
+    # assets were deployed needs no attempt log.
+    if [ "$VERDICT" = "PASS" ] && grep -q 'recovery attempts rc=' "$dir/adapter.log" 2>/dev/null &&
+        [ ! -s "$dir/device-recovery-attempts.log" ]; then
         echo "  per-attempt recovery evidence is missing or empty"
         ok=0
     fi

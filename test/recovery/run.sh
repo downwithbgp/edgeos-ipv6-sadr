@@ -193,10 +193,12 @@ run_af() {
     fi
     if ! assert_no_owned; then fail "A-F independent kernel state: owned state remains"; fi
     if timer_active sadr-r2-cleanup.timer; then fail "A-F watchdog still active after recovery"; fi
-    if [ -s "$out/device-recovery-attempts.log" ]; then
-        pass "A-F per-attempt recovery evidence retained"
-    else
-        fail "A-F per-attempt recovery evidence is missing or empty"
+    if grep -q 'recovery attempts rc=' "$out/adapter.log" 2>/dev/null; then
+        if [ -s "$out/device-recovery-attempts.log" ]; then
+            pass "A-F per-attempt recovery evidence retained"
+        else
+            fail "A-F per-attempt recovery evidence is missing or empty"
+        fi
     fi
     if verifier --post >"$EVID/af-verifier-post.log" 2>&1; then
         pass "A-F main/provider/terminal/restoration and positive absence"
