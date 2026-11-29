@@ -21,7 +21,6 @@
 # This is generic-Linux evidence (systemd 255, kernel 6.8), not EdgeOS
 # qualification: the target runs systemd 232 with UBNT userspace, and that
 # difference is recorded in docs/phase-vi-h/offdevice-qualification.md.
-# shellcheck disable=SC2317 # predicates are invoked indirectly through wait_until
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib.sh
@@ -45,29 +44,18 @@ record() { # name json
     printf '%s\n' "$2" >>"$RECORDS"
 }
 
-wait_until() { # timeout_seconds predicate...
-    local t=$1; shift
-    # shellcheck disable=SC2034 # the counter is only a retry bound
-    local _i
-    for _i in $(seq 1 $((t * 10))); do
-        "$@" && return 0
-        sleep 0.1
-    done
-    return 1
-}
-
-lookup_present() { ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:'; }
-owned_absent() { [ "$(ip netns exec "$TARGET_NS" ip -6 rule show | grep -cE '^(21030|21031):')" -eq 0 ] &&
-                 [ -z "$(ip netns exec "$TARGET_NS" ip -6 route show table 10001 2>/dev/null)" ]; }
-timer_gone() { ! timer_active "${1:-sadr-r2-cleanup.timer}"; }
+# Polling loops are inlined below so no shell function is invoked indirectly.
 
 # The one-shot has run when the deployed cleanup appended its closing line.
 WD_LOG=""
 WD_LOG_LINES=0
-log_grew() {
-    [ -f "$WD_LOG" ] || return 1
-    [ "$(wc -l <"$WD_LOG")" -gt "$WD_LOG_LINES" ]
+
+# owned_absent_check: the independent predicate, inlined at each use.
+owned_state_absent() {
+    [ "$(ip netns exec "$TARGET_NS" ip -6 rule show | grep -cE '^(21030|21031):')" -eq 0 ] &&
+        [ -z "$(ip netns exec "$TARGET_NS" ip -6 route show table 10001 2>/dev/null)" ]
 }
+
 
 # The device-local durable log of the deployed cleanup, wherever the runtime
 # directory is (the controller may be dead, so the harness reads it directly).
@@ -96,8 +84,18 @@ scenario_controller_loss() {
     run_adapter "$dir" >"$dir/console.log" 2>&1 &
     local job=$!
     # The injection point is "experimental state installed and watchdog armed".
-    wait_until 120 lookup_present || { fail "W1: lookup rule never appeared"; kill %1 2>/dev/null || true; return; }
-    wait_until 20 timer_active || { fail "W1: watchdog never became active"; kill -9 "$job" 2>/dev/null || true; return; }
+    local seen=0 _i
+    for _i in $(seq 1 1200); do
+        ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:' && { seen=1; break; }
+        sleep 0.1
+    done
+    [ "$seen" -eq 1 ] || { fail "W1: lookup rule never appeared"; kill %1 2>/dev/null || true; return; }
+    local armed=0
+    for _i in $(seq 1 200); do
+        timer_active sadr-r2-cleanup.timer && { armed=1; break; }
+        sleep 0.1
+    done
+    [ "$armed" -eq 1 ] || { fail "W1: watchdog never became active"; kill -9 "$job" 2>/dev/null || true; return; }
     t_kill=$(utc)
     kernel_state
     local at_kill=$KS_OWNED timer_at_kill=$KS_TIMER rundir_at_kill=$KS_RUNDIR
@@ -108,9 +106,15 @@ scenario_controller_loss() {
 
     # Nothing from the controller may run now: only the device timer can act.
     local absence_ok=0
-    wait_until 150 owned_absent && absence_ok=1
+    for _i in $(seq 1 1500); do
+        owned_state_absent && { absence_ok=1; break; }
+        sleep 0.1
+    done
     [ "$absence_ok" -eq 1 ] && t_absent=$(utc)
-    wait_until 30 timer_gone || true
+    for _i in $(seq 1 300); do
+        timer_active sadr-r2-cleanup.timer || break
+        sleep 0.1
+    done
     [ "$absence_ok" -eq 1 ] && t_fired=$(utc)
     kernel_state; after=$(kernel_state_json)
     local rdir_after; rdir_after=$(device_runtime_dir || true)
@@ -213,8 +217,18 @@ scenario_watchdog_failure() {
     systemd-run --unit=sadr-r2-wd --on-active=2 --timer-property=AccuracySec=1s \
         "$TMP/timer-wrap.sh" "$cmd" >"$dir/timer.log" 2>&1 ||
         { fail "W2: cannot arm the timer"; return; }
-    wait_until 90 log_grew || { fail "W2: the one-shot timer never ran the cleanup"; return; }
-    wait_until 30 timer_gone sadr-r2-wd.timer || { fail "W2: the timer unit is still active"; return; }
+    local grew=0
+    for _i in $(seq 1 900); do
+        if [ -f "$WD_LOG" ] && [ "$(wc -l <"$WD_LOG")" -gt "$WD_LOG_LINES" ]; then grew=1; break; fi
+        sleep 0.1
+    done
+    [ "$grew" -eq 1 ] || { fail "W2: the one-shot timer never ran the cleanup"; return; }
+    local gone=0
+    for _i in $(seq 1 300); do
+        timer_active sadr-r2-wd.timer || { gone=1; break; }
+        sleep 0.1
+    done
+    [ "$gone" -eq 1 ] || { fail "W2: the timer unit is still active"; return; }
     sleep 1
     kernel_state
     local after=$KS_OWNED timer_after=$KS_TIMER
@@ -316,7 +330,10 @@ EOF
     systemd-run --unit=sadr-r2-retry --on-active=2 --timer-property=AccuracySec=1s \
         "$TMP/timer-wrap.sh" "sh '$dir/retry.sh'" >"$dir/timer.log" 2>&1 ||
         { fail "W3: cannot arm the retry timer"; return; }
-    wait_until 90 owned_absent || true
+    for _i in $(seq 1 900); do
+        owned_state_absent && break
+        sleep 0.1
+    done
     sleep 3
     kernel_state
     local attempts=""

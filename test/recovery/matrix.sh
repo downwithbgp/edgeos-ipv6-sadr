@@ -15,7 +15,6 @@
 #   SADR_TEST_IP_MODE=once:<mode>        a one-shot kernel-level failure
 #
 # Evidence: $SADR_RECOVERY_EVIDENCE/matrix/<scenario>/{record.json,adapter-result.json,logs}
-# shellcheck disable=SC2317 # predicates are invoked indirectly through wait_until
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib.sh
@@ -82,13 +81,7 @@ PY
 
 timer_armed_state() { case "$KS_TIMER" in */active) return 0 ;; *) return 1 ;; esac; }
 
-wait_until() { # timeout_seconds predicate...
-    local t=$1; shift
-    local _i
-    for _i in $(seq 1 $((t * 10))); do "$@" && return 0; sleep 0.1; done
-    return 1
-}
-lookup_present() { ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:'; }
+# polling loops are inlined so no shell function is invoked indirectly
 
 assert_protected() { # independent protected-state invariant
     local ok=1
@@ -197,7 +190,11 @@ scenario_sigpipe() {
     t0=$(date -u +%s)
     run_adapter "$dir" >"$dir/console.log" 2>&1 &
     local job=$!
-    wait_until 120 lookup_present || true
+    local seen=0 _i
+    for _i in $(seq 1 1200); do
+        ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:' && { seen=1; break; }
+        sleep 0.1
+    done
     # Deliver SIGPIPE while the experiment (and recovery) can still run. The
     # adapter ignores PIPE and logs to files, so the run must still complete
     # with verified absence.
