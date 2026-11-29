@@ -58,6 +58,8 @@ CLEANUP_PATH=${SADR_QUAL_CLEANUP_PATH:-}
 CLEANUP_SHA=${SADR_QUAL_CLEANUP_SHA256:-}
 INSTALL_PATH=${SADR_QUAL_INSTALL_PATH:-}
 INSTALL_SHA=${SADR_QUAL_INSTALL_SHA256:-}
+RECOVER_PATH=${SADR_QUAL_RECOVER_PATH:-$ROOT/qualification/adapters/r2-recover.sh}
+RECOVER_SHA=${SADR_QUAL_RECOVER_SHA256:-}
 CTRL_IF=${SADR_QUAL_CTRL_IF:-}
 CTRL_GW6=${SADR_QUAL_GW6:-}
 SSH_KEY=${SADR_QUAL_SSH_KEY:-$HOME/.ssh/id_ed25519}
@@ -235,6 +237,7 @@ BOUNDARY_UTC=""
 BOUNDARY_EPOCH=0
 DEVICE_CLEANED=0
 RECOVERY_STATE=idle
+DEADLINE_BREACH_SECONDS=0
 RECOVERY_FAILURE=""
 RECOVERY_DETAIL=""
 TS_WATCHDOG_ARMED_UTC=""
@@ -849,6 +852,7 @@ deploy_runtime() {
         fail device_mutation "cannot create the device runtime directory"
     transfer "$INSTALL_PATH" "$RUNDIR/r2-install.sh"
     transfer "$CLEANUP_PATH" "$RUNDIR/r2-cleanup.sh"
+    transfer "$RECOVER_PATH" "$RUNDIR/r2-recover.sh"
     stage_done deploy pass "runtime directory $RUNDIR; install/cleanup hash-verified"
 }
 
@@ -889,7 +893,7 @@ arm_timer() {
     now=$(date -u +%s)
     left=$((DEADLINE_EPOCH - now - 2))
     [ "$left" -ge 60 ] || fail device_mutation "only ${left}s remain to the device deadline; refusing to arm recovery"
-    arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
+    arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2") ||
         fail device_mutation "device timer could not be armed: $arm_out"
     TIMER_ARMED=1
     state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
@@ -1074,6 +1078,7 @@ stage_f() {
     RULE_DELETED=1
     RULE_CLEANUP_DETAIL="owned objects verified absent (device-local + independent owned verification)"
     rsudo "cat '$RUNDIR/cleanup.log'" >"$OUT/device-cleanup.log" 2>/dev/null || true
+    rsudo "cat '$RUNDIR/recovery-attempts.log'" >"$OUT/device-recovery-attempts.log" 2>/dev/null || true
 
     local l0 c0 e2_before
     l0=$(count_listener "$SELECTOR")
@@ -1222,9 +1227,16 @@ recovery_cleanup_and_verify() {
     [ -n "$TS_RECOVERY_STARTED_UTC" ] || TS_RECOVERY_STARTED_UTC=$(utc)
     RECOVERY_STATE=recovering
     local out crc=0 vrc=0 irc=0
-    if [ -n "$RUNDIR" ] && rsudo "test -f '$RUNDIR/r2-cleanup.sh'" >/dev/null 2>&1; then
-        out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || crc=$?
-        say "recovery cleanup rc=$crc $out"
+    if [ -n "$RUNDIR" ] && rsudo "test -f '$RUNDIR/r2-recover.sh'" >/dev/null 2>&1; then
+        out=$(rsudo_err "sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2" 2>&1) || crc=$?
+        say "recovery attempts rc=$crc $out"
+        case "$crc" in
+            0) ;;
+            3) RECOVERY_FAILURE="FOREIGN_OR_PROTECTED_OBJECT" ;;
+            6) RECOVERY_FAILURE="RETRIES_EXHAUSTED" ;;
+            5) RECOVERY_FAILURE="DEVICE_VERIFIER_UNAVAILABLE" ;;
+            *) RECOVERY_FAILURE="RECOVERY_ATTEMPTS_FAILED" ;;
+        esac
     fi
     local d_device="" f_device="" d_indep="" f_indep=""
     recovery_device_verify || vrc=$?
@@ -1249,6 +1261,20 @@ recovery_cleanup_and_verify() {
     RECOVERY_FAILURE=""
     RECOVERY_DETAIL="positive absence verified (device-local rc=$vrc, independent rc=$irc)"
     TS_ABSENCE_VERIFIED_UTC=$(utc)
+    # Deadline expiry is a qualification failure even when safe recovery later
+    # succeeds; the recovery itself continues so no owned state is abandoned.
+    if [ "$BOUNDARY" -eq 1 ] && [ "$DEADLINE_EPOCH" -gt 0 ]; then
+        local late_by
+        late_by=$(( $(date -u +%s) - DEADLINE_EPOCH ))
+        if [ "$late_by" -gt 0 ]; then
+            DEADLINE_BREACH_SECONDS=$late_by
+            RESULT_STATUS=fail
+            RESULT_CLASS=deadline_breach
+            RESULT_MESSAGE="recovery verified absence ${late_by}s after the device deadline; qualification failure"
+            EXPERIMENT_STATUS=fail
+            say "DEADLINE: $RESULT_MESSAGE"
+        fi
+    fi
     return 0
 }
 
@@ -1321,6 +1347,9 @@ teardown_device() {
     stage_enter device_teardown "positive recovery verification, then watchdog and runtime teardown"
     local rrc=0
     recovery_run || rrc=$?
+    # Per-attempt evidence is kept even when recovery failed and the runtime
+    # directory is (correctly) left in place.
+    rsudo "cat '$RUNDIR/recovery-attempts.log'" >"$OUT/device-recovery-attempts.log" 2>/dev/null || true
     if [ "$rrc" -eq 0 ]; then
         DEVICE_CLEANUP_STATUS=pass
         DEVICE_CLEANED=1
@@ -1417,6 +1446,7 @@ write_result() {
     add_env RESULT_RECOVERY_STATE "$RECOVERY_STATE"
     add_env RESULT_RECOVERY_FAILURE "$RECOVERY_FAILURE"
     add_env RESULT_RECOVERY_DETAIL "$RECOVERY_DETAIL"
+    add_env RESULT_DEADLINE_BREACH "$DEADLINE_BREACH_SECONDS"
     add_env RESULT_TS_BOUNDARY "$BOUNDARY_UTC"
     add_env RESULT_TS_WATCHDOG_ARMED "$TS_WATCHDOG_ARMED_UTC"
     add_env RESULT_TS_LAST_MUTATION "$TS_LAST_MUTATION_UTC"
@@ -1589,6 +1619,8 @@ result = {
                              else "RECOVERY_FAILED"),
             "state": env("RESULT_RECOVERY_STATE", "idle"),
             "failure": env("RESULT_RECOVERY_FAILURE"),
+            "deadline_breach_seconds": env_int("RESULT_DEADLINE_BREACH"),
+            "attempts_log": os.path.join(env("RESULT_OUT"), "device-recovery-attempts.log"),
             "detail": env("RESULT_RECOVERY_DETAIL"),
             "timestamps": {
                 "mutation_boundary": env("RESULT_TS_BOUNDARY") or None,
@@ -1768,6 +1800,9 @@ if [ "$MODE" = "execute" ]; then
     if [ -z "$INSTALL_PATH" ] || [ ! -f "$INSTALL_PATH" ]; then fail harness "missing install script"; fi
     [ "$(sha256sum "$CLEANUP_PATH" | awk '{print $1}')" = "$CLEANUP_SHA" ] || fail harness "cleanup hash mismatch"
     [ "$(sha256sum "$INSTALL_PATH" | awk '{print $1}')" = "$INSTALL_SHA" ] || fail harness "install hash mismatch"
+    [ -n "$RECOVER_SHA" ] || fail harness "missing recovery-wrapper hash"
+    if [ -z "$RECOVER_PATH" ] || [ ! -f "$RECOVER_PATH" ]; then fail harness "missing recovery wrapper"; fi
+    [ "$(sha256sum "$RECOVER_PATH" | awk '{print $1}')" = "$RECOVER_SHA" ] || fail harness "recovery-wrapper hash mismatch"
     [ "$TEST_ID" = "R2-provider-table" ] || fail harness "unexpected test id: $TEST_ID"
     case "$SCOPE" in
         *"$SELECTOR"*) ;;

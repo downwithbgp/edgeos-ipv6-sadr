@@ -27,6 +27,7 @@ FILES = (
     "qualification/adapters/r2-canary.sh",
     "qualification/adapters/r2-install.sh",
     "qualification/adapters/r2-cleanup.sh",
+    "qualification/adapters/r2-recover.sh",
     "qualification/adapters/r2-verify-clean.sh",
     "qualification/lib/identity.sh",
     "qualification/lib/controller.sh",

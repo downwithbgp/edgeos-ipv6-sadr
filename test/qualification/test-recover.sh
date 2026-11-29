@@ -1,0 +1,268 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Integrated tests for the deployed bounded-recovery wrapper (r2-recover.sh).
+#
+# The real r2-cleanup.sh runs against a stateful fake `ip`, so the retry path is
+# exercised end to end: exact-tuple deletion, positive-absence verification, the
+# lock and closed-window semantics, and the wrapper's attempt policy.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+TMP="${TMPDIR:-/tmp}/sadr-r2-recover-test.$$"
+trap 'if [ "${KEEP:-0}" != 1 ]; then rm -rf "$TMP"; fi' EXIT
+mkdir -p "$TMP/runroot" "$TMP/state" "$TMP/bin"
+
+RECOVER="$ROOT/qualification/adapters/r2-recover.sh"
+CLEANUP="$ROOT/qualification/adapters/r2-cleanup.sh"
+SEL=fd42:901::a1
+LOOKUP=21030
+TERM=21031
+TABLE=10001
+DEST=2001:db8:2::a2
+VIA=2001:db8:1::9
+DEV=vxlan1
+FAKE="$TMP/fake-ip"
+FAKE_RULES="$TMP/state/rules"
+FAKE_ROUTES="$TMP/state/routes"
+FAKE_STATE="$TMP/state"
+RUNROOT="$TMP/runroot"
+
+pass=0
+fail=0
+ok() { pass=$((pass + 1)); echo "PASS: recover: $*"; }
+bad() { fail=$((fail + 1)); echo "FAIL: recover: $*" >&2; }
+
+cat >"$FAKE" <<'EOF'
+#!/bin/bash
+set -u
+rules=${FAKE_RULES:?}; routes=${FAKE_ROUTES:?}; state=${FAKE_STATE:?}
+printf '%s\n' "$*" >>"$state/calls.log"
+
+inject_fail() {
+    n=$(cat "$state/delcount" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%s' "$n" >"$state/delcount"
+    [ "$n" -le "${FAKE_FAIL_DEL_N:-0}" ] && return 0
+    return 1
+}
+hang_if() {
+    [ "${FAKE_HANG_DEL:-}" = "$1" ] || return 0
+    sleep "${FAKE_HANG_SECONDS:-30}"
+}
+case "$*" in
+    "-6 rule show") cat "$rules" ;;
+    "-6 route show table all") cat "$routes" ;;
+    "-6 route show table "*) cat "$routes" ;;
+    "-6 route del unreachable default table "*)
+        hang_if guard
+        inject_fail && exit 2
+        # grep exits 1 when it filters the last remaining route; the delete
+        # itself still succeeded, so the replacement must happen regardless.
+        grep -v '^unreachable default' "$routes" >"$routes.new" || true
+        mv "$routes.new" "$routes" ;;
+    "-6 route del "*" table "*)
+        hang_if unicast
+        inject_fail && exit 2
+        awk -v d="$4" '{ p=$1; sub(/\/128$/, "", p); if (p != d) print }' "$routes" >"$routes.new" &&
+            mv "$routes.new" "$routes" ;;
+    "-6 rule del "*" pref "*)
+        pref=${!#}
+        hang_if rule
+        if [ -n "${FAKE_FAIL_PREF:-}" ] && [ "$pref" = "$FAKE_FAIL_PREF" ]; then
+            n=$(cat "$state/prefcount" 2>/dev/null || echo 0); n=$((n + 1))
+            printf '%s' "$n" >"$state/prefcount"
+            [ "$n" -le "${FAKE_FAIL_PREF_N:-1}" ] && exit 2
+        fi
+        inject_fail && exit 2
+        awk -v p="$pref:" '$1 != p' "$rules" >"$rules.new" && mv "$rules.new" "$rules" ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$FAKE"
+
+write_owned_state() {
+    cat >"$FAKE_RULES" <<EOF
+10410:	from 2001:db8:6400::/56 lookup main suppress_prefixlength 0
+10411:	from 2001:db8:6400::/56 lookup 41913
+10412:	from 2001:db8:6400::/56 unreachable
+10413:	from 2001:db8:6400::13 lookup 41913
+10414:	from 2001:db8:6400::13 unreachable
+$LOOKUP:	from $SEL lookup $TABLE
+$TERM:	from $SEL unreachable
+EOF
+    cat >"$FAKE_ROUTES" <<EOF
+$DEST via $VIA dev $DEV metric 1024 proto 194
+unreachable default metric 4096 proto 194
+EOF
+}
+
+STATE_SEQ=0
+fresh_run() { # -> sets RUNDIR
+    STATE_SEQ=$((STATE_SEQ + 1))
+    RUNDIR="$RUNROOT/sadr-r2-1000-$STATE_SEQ"
+    mkdir -p "$RUNDIR"
+    cp "$CLEANUP" "$RUNDIR/r2-cleanup.sh"
+    chmod 0755 "$RUNDIR/r2-cleanup.sh"
+    rm -f "$FAKE_STATE/calls.log" "$FAKE_STATE/delcount" "$FAKE_STATE/prefcount"
+    write_owned_state
+}
+
+run_recover() { # [ENV=V ...] -- args fixed
+    env SADR_IP_BIN="$FAKE" SADR_RUN_ROOT="$RUNROOT" \
+        FAKE_RULES="$FAKE_RULES" FAKE_ROUTES="$FAKE_ROUTES" FAKE_STATE="$FAKE_STATE" \
+        "$@" sh "$RECOVER" "$SEL" "$LOOKUP" "$TERM" "$TABLE" "$DEST" "$VIA" "$DEV" \
+        "$RUNDIR/cleanup.log" "$RUNDIR" "${DEADLINE_EPOCH:-0}" "${MAXA:-3}" "${INTERVAL:-0}" \
+        "${ATIMEOUT:-20}" "${VTIMEOUT:-10}"
+}
+
+attempts() { cat "$RUNDIR/recovery-attempts.log" 2>/dev/null || true; }
+owned_absent() {
+    ! grep -q "^$LOOKUP:" "$FAKE_RULES" && ! grep -q "^$TERM:" "$FAKE_RULES" &&
+        ! grep -q "^$DEST " "$FAKE_ROUTES" && ! grep -q '^unreachable default' "$FAKE_ROUTES"
+}
+no_adds() { ! grep -qE -- ' -6 (rule|route) add ' "$FAKE_STATE/calls.log"; }
+
+start=$fail
+# ---- 1. first attempt succeeds ----------------------------------------------
+fresh_run
+rc=0; run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "first-attempt success exited rc=$rc"
+owned_absent || bad "first-attempt success left owned state"
+[ -f "$RUNDIR/closed" ] || bad "the closed window is not retained"
+[ "$(attempts | grep -c 'verdict=success')" -eq 1 ] || bad "expected exactly one successful attempt"
+no_adds || bad "the wrapper issued an add operation (reinstall)"
+[ "$fail" -eq "$start" ] && ok "first attempt succeeds and stops"
+
+start=$fail
+# ---- 2. first attempt fails, second succeeds --------------------------------
+fresh_run
+rc=0; run_recover FAKE_FAIL_DEL_N=3 || rc=$?
+[ "$rc" -eq 0 ] || bad "retry after one failed attempt exited rc=$rc"
+owned_absent || bad "retry after one failed attempt left owned state"
+[ "$(attempts | grep -c 'verdict=retryable')" -eq 1 ] || bad "expected one retryable attempt"
+[ "$(attempts | grep -c 'verdict=success')" -eq 1 ] || bad "expected the second attempt to succeed"
+[ "$fail" -eq "$start" ] && ok "first attempt fails, second succeeds"
+
+start=$fail
+# ---- 3. first two attempts fail, third succeeds -----------------------------
+fresh_run
+rc=0; run_recover FAKE_FAIL_DEL_N=6 || rc=$?
+[ "$rc" -eq 0 ] || bad "third-attempt success exited rc=$rc"
+owned_absent || bad "third-attempt success left owned state"
+[ "$(attempts | grep -c 'verdict=retryable')" -eq 2 ] || bad "expected two retryable attempts"
+[ "$(attempts | grep -c 'verdict=success')" -eq 1 ] || bad "expected the third attempt to succeed"
+[ "$(attempts | grep -c ' attempt=')" -eq 3 ] || bad "expected exactly three attempts"
+[ "$fail" -eq "$start" ] && ok "first two attempts fail, third succeeds"
+
+start=$fail
+# ---- 4. all attempts fail: assets retained ----------------------------------
+fresh_run
+rc=0; run_recover FAKE_FAIL_DEL_N=9999 || rc=$?
+[ "$rc" -eq 6 ] || bad "exhaustion exited rc=$rc (want 6)"
+[ -d "$RUNDIR" ] || bad "the runtime directory was removed after exhaustion"
+[ -f "$RUNDIR/r2-cleanup.sh" ] || bad "the recovery executable was removed after exhaustion"
+[ -f "$RUNDIR/recovery-attempts.log" ] || bad "per-attempt evidence was lost"
+[ "$(attempts | grep -c 'verdict=retryable')" -eq 3 ] || bad "expected three retryable attempts"
+grep -q 'all 3 attempts failed' "$RUNDIR/recovery-attempts.log" ||
+    bad "the exhaustion is not recorded"
+! owned_absent || bad "state disappeared without a successful attempt"
+[ "$fail" -eq "$start" ] && ok "all attempts fail, assets and evidence retained"
+
+start=$fail
+# ---- 5. partial deletion, then retry ----------------------------------------
+# Attempt 1 removes the lookup, unicast and guard but cannot delete the terminal
+# rule; attempt 2 completes it. This is the interrupted-cleanup shape.
+fresh_run
+rc=0; run_recover FAKE_FAIL_PREF="$TERM" FAKE_FAIL_PREF_N=1 || rc=$?
+[ "$rc" -eq 0 ] || bad "partial-deletion retry exited rc=$rc"
+owned_absent || bad "partial-deletion retry left owned state"
+[ "$(attempts | grep -c 'verdict=retryable')" -eq 1 ] || bad "expected a retry after the partial deletion"
+[ -f "$RUNDIR/closed" ] || bad "the closed window was lost across the partial retry"
+[ "$fail" -eq "$start" ] && ok "partial deletion then retry completes"
+
+start=$fail
+# ---- 6. controller unavailable throughout recovery --------------------------
+# The wrapper must not depend on the controller or the transport: any ssh use
+# fails the test, and recovery still succeeds.
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/ssh" <<'EOF'
+#!/bin/sh
+: >"$SSH_CALLED"
+exit 255
+EOF
+chmod +x "$TMP/bin/ssh"
+fresh_run
+rc=0
+SSH_CALLED="$TMP/state/ssh-called" PATH="$TMP/bin:$PATH" \
+    run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "recovery without a controller exited rc=$rc"
+[ ! -f "$TMP/state/ssh-called" ] || bad "the recovery wrapper invoked ssh"
+owned_absent || bad "recovery without a controller left owned state"
+[ "$fail" -eq "$start" ] && ok "recovery completes with no controller available"
+
+start=$fail
+# ---- 7. concurrent controller and watchdog recovery -------------------------
+fresh_run
+( run_recover FAKE_FAIL_DEL_N=0; echo $? >"$TMP/state/concurrent-a" ) &
+a=$!
+( run_recover FAKE_FAIL_DEL_N=0; echo $? >"$TMP/state/concurrent-b" ) &
+b=$!
+wait "$a"; wait "$b"
+[ "$(cat "$TMP/state/concurrent-a")" -eq 0 ] || bad "concurrent recovery A did not succeed"
+[ "$(cat "$TMP/state/concurrent-b")" -eq 0 ] || bad "concurrent recovery B did not succeed"
+owned_absent || bad "concurrent recovery left owned state"
+[ "$(attempts | grep -c 'verdict=success')" -ge 1 ] || bad "no successful attempt recorded"
+[ "$fail" -eq "$start" ] && ok "concurrent controller and watchdog recovery serialize and verify"
+
+start=$fail
+# ---- 8. foreign-object conflict: intervention, no retry ---------------------
+fresh_run
+printf '%s:\tfrom fd42:befa::1 unreachable\n' "$LOOKUP" >>"$FAKE_RULES"
+rc=0; run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 3 ] || bad "foreign-object conflict exited rc=$rc (want 3)"
+[ "$(attempts | grep -c ' attempt=')" -eq 1 ] || bad "a foreign conflict was retried"
+[ "$(attempts | grep -c 'verdict=intervention')" -eq 1 ] || bad "the conflict is not classified as intervention"
+grep -q 'fd42:befa::1' "$FAKE_RULES" || bad "the foreign rule was not preserved"
+grep -q "^$TERM:" "$FAKE_RULES" || bad "the terminal guard was removed while a lookup remained"
+[ "$fail" -eq "$start" ] && ok "foreign-object conflict stops the retries and is preserved"
+
+start=$fail
+# ---- 9. hung recovery command is bounded per attempt ------------------------
+fresh_run
+rc=0
+SECONDS=0
+ATIMEOUT=2 VTIMEOUT=5 run_recover FAKE_FAIL_DEL_N=0 FAKE_HANG_DEL=unicast \
+    FAKE_HANG_SECONDS=30 || rc=$?
+elapsed=$SECONDS
+[ "$rc" -eq 6 ] || bad "hung recovery exited rc=$rc (want 6 after bounded attempts)"
+[ "$elapsed" -le 20 ] || bad "a hung attempt was not bounded (${elapsed}s)"
+[ "$(attempts | grep -c 'verdict=retryable')" -eq 3 ] || bad "hung attempts were not recorded"
+[ -d "$RUNDIR" ] || bad "assets were removed after bounded failures"
+[ "$fail" -eq "$start" ] && ok "a hung recovery command is bounded and retried"
+
+start=$fail
+# ---- 9b. lock acquisition is bounded and preserved --------------------------
+fresh_run
+flock -x "$RUNDIR/lock" -c 'sleep 3' &
+holder=$!
+sleep 0.2
+rc=0
+SECONDS=0
+ATIMEOUT=10 run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+elapsed=$SECONDS
+wait "$holder" 2>/dev/null || true
+[ "$rc" -eq 0 ] || bad "recovery under a held lock exited rc=$rc"
+[ "$elapsed" -ge 2 ] || bad "the lock was not actually contended (${elapsed}s)"
+owned_absent || bad "recovery under a held lock left owned state"
+[ "$fail" -eq "$start" ] && ok "lock acquisition is bounded and still serializes recovery"
+
+start=$fail
+# ---- 10. recovery after the qualification deadline --------------------------
+fresh_run
+DEADLINE_EPOCH=$(( $(date -u +%s) - 30 )) rc=0 run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "late recovery exited rc=$rc"
+owned_absent || bad "late recovery left owned state (deadline expiry must not abandon it)"
+grep -q 'late=1' "$RUNDIR/recovery-attempts.log" || bad "the late attempt is not recorded"
+[ "$fail" -eq "$start" ] && ok "recovery continues after the deadline and records lateness"
+
+echo "recover tests: pass=$pass fail=$fail"
+[ "$fail" -eq 0 ]

@@ -3,12 +3,13 @@
     "qualification/adapters/r1-canary.sh": "9e6ed7266ad9e57ddc5e1353815098fe50c63e7ec339ac00410413fd17adb134",
     "qualification/adapters/r1-cleanup.sh": "3c329ca6b3dcd20e98f9a0dc0adff37db84c9a533954fadd18f70f5f84040c81",
     "qualification/adapters/r1-install.sh": "dc5e4e4d26f1c5a4d528d50a98de0d1e297b85459709b30cbc85f6b7ffcd678f",
-    "qualification/adapters/r2-canary.sh": "82c1c4ec969f46fee6c3df4ce7b078e019615c8c0dd1143a2a64c9622aa5e870",
+    "qualification/adapters/r2-canary.sh": "86dac1c4529d8436ea4563c5763ab84292e588faca1d9edd0d51d8da9daef21d",
     "qualification/adapters/r2-cleanup.sh": "bdab87918ff58f69beac2bd061812f051a5016a30428e2a4043cc44df5c540d8",
     "qualification/adapters/r2-install.sh": "841a1c9f364ac3d4d1a127333f11c883dabcf552e8a423033b1a76d9887e737a",
+    "qualification/adapters/r2-recover.sh": "adca9e408abf15e0c6831448a764d98fe9c0e89388740496961f516ebaf7e6c1",
     "qualification/adapters/r2-verify-clean.sh": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
     "qualification/authorization.py": "23d398974ad222ca43d01370e9fd7c2066e1d3b79cb26a1fb442345604ba55ba",
-    "qualification/execution_manifest.py": "cc21fe56318557fb8c9be0976a999a15c36ae0795154254f6bd4f497a6b1b5d8",
+    "qualification/execution_manifest.py": "c697c5c7dcd43855ca64ae045b3b37b48a986967f75f1abbd94568f357d9c5e9",
     "qualification/finalize-candidate.sh": "001bc2ab9e4d863718dc867524ef4423e6be6f349c06d82039fd407a67455b33",
     "qualification/lib/controller.sh": "b04af1993d8121e794ba112abe98e188fcd2f5e34d3711d40f039f322d8c5999",
     "qualification/lib/identity.sh": "f2157a9a71da06f5448fa17746dbee1d723b3d97769b1bcb8bf36fe4a4449310",
@@ -17,7 +18,7 @@
     "qualification/report.py": "a6b8be4f9cf612e913d0931a4748e35487cdc456df22758805f90543ba68618f",
     "qualification/run.sh": "c027fa04ec9195f430729bd50b40d41ce71a7a909bfb1e591fe581a4aa1d5a11"
   },
-  "generated_utc": "2026-11-29T03:13:59Z",
-  "manifest_sha256": "ae20525186082f672ef1b0258555959ceb626ec13b4bf0e2ee2bb76248dd7ecc",
+  "generated_utc": "2026-11-29T14:30:23Z",
+  "manifest_sha256": "da196759c8f325684eabf3ffd540fe7223d95657ff191057ad6bfe6789e2c240",
   "schema": 1
 }

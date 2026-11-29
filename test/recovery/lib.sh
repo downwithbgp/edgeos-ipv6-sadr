@@ -62,9 +62,11 @@ FP=$(printf 'Test Model\n02:00:00:00:00:01\n' | sha256sum | awk '{print $1}')
 ADAPTER="$ROOT/qualification/adapters/r2-canary.sh"
 CLEANUP="$ROOT/qualification/adapters/r2-cleanup.sh"
 INSTALL="$ROOT/qualification/adapters/r2-install.sh"
+RECOVER="$ROOT/qualification/adapters/r2-recover.sh"
 ADAPTER_SHA=$(sha256sum "$ADAPTER" | awk '{print $1}')
 CLEANUP_SHA=$(sha256sum "$CLEANUP" | awk '{print $1}')
 INSTALL_SHA=$(sha256sum "$INSTALL" | awk '{print $1}')
+RECOVER_SHA=$(sha256sum "$RECOVER" | awk '{print $1}')
 
 setup() {
     ip netns add "$CTRL_NS"
@@ -284,6 +286,7 @@ run_adapter() { # out-dir [extra env ...]
         SADR_QUAL_ADAPTER_SHA256="${SADR_TEST_ADAPTER_SHA:-$ADAPTER_SHA}" \
         SADR_QUAL_CLEANUP_PATH="$CLEANUP" SADR_QUAL_CLEANUP_SHA256="$CLEANUP_SHA" \
         SADR_QUAL_INSTALL_PATH="$INSTALL" SADR_QUAL_INSTALL_SHA256="$INSTALL_SHA" \
+        SADR_QUAL_RECOVER_PATH="$RECOVER" SADR_QUAL_RECOVER_SHA256="$RECOVER_SHA" \
         SADR_QUAL_MATCH_PROBES=1 SADR_QUAL_CONTROL_PROBES=1 SADR_QUAL_INTERVAL=0.05 \
         SADR_QUAL_ROUND_TRIP_SECONDS=0.1 SADR_QUAL_BOUNDARY_ROUND_TRIPS=1 SADR_QUAL_RECOVERY_MARGIN=1 \
         SADR_QUAL_DEPLOY_SECONDS=1 SADR_QUAL_TEARDOWN_SECONDS=1 SADR_QUAL_LOCAL_SECONDS=1 \
