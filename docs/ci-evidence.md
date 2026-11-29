@@ -272,7 +272,10 @@ failed for the run. The authorization is retired; no retry was made.
 
 | Trigger | Run | Result |
 |---|---|---|
-| (to be recorded after the push) | | |
+| push `feat/v0.1.0` (`4dd3b93`, intermediate) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206203589> | **FAIL: `lint-and-unit` (manifest binding; `85596b5` omitted the adapter file)**; `netns`, `package` success |
+| pull request #1 (`4dd3b93`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206208638> | **FAIL: `lint-and-unit` (same binding failure)**; `netns`, `package` success |
+| push `feat/v0.1.0` (`956de99`, corrected head) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206238653> | success: `lint-and-unit`, `netns`, `package` |
+| pull request #1 (`956de99`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206243058> | success: `lint-and-unit`, `netns`, `package` |
 
 Local evidence: `make test` green (r2 37/0, identity 14/0, manifest 4/4). The executed binding was
 adapter `8f79b42…`/manifest `f6674d75…`; the corrected binding for a future authorization is adapter

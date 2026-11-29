@@ -168,10 +168,22 @@ authorization bound to manifest `5baf0326…c746` is required first. No R3 execu
 | `82e3de4` | Pre-execution corrections: boundary-anchored watchdog, unified SSH context, behavioral privilege test; manifest `f6674d75…` |
 | `e9c6b74` | Renewed Phase VI-G authorization (consumed; retired) |
 | `aaf2b08` | Stage B ordering, teardown state initialization, three targeted regressions; manifest `4d51d633…` |
-| `85596b5` | Profile whole-run timeout beyond the preamble and matching rc=124 message, post-lookup terminal re-assertion, test-pipeline hardening and tripwires; final corrected manifest `5baf0326…` |
-| this record | Phase VI-G evidence, R3 readiness, retired authorization, VI-E/VI-F binding refresh |
+| `85596b5` | Profile whole-run timeout beyond the preamble and matching rc=124 message, test-pipeline hardening and tripwires; re-frozen manifest `5baf0326…` (the adapter file was omitted here and restored in `956de99`) |
+| `956de99` | Adapter post-lookup terminal re-assertion, provider/lookup message and authorized-window comment; restores the manifest/file binding |
+| `4dd3b93` | This record, retired authorization, R3 readiness, VI-E/VI-F binding refresh |
+| the CI record | Phase VI-G CI conclusions: `956de99` green; the `4dd3b93` manifest-binding failure preserved |
 
-CI conclusions are recorded after the push in [`../ci-evidence.md`](../ci-evidence.md) §15.
+Both triggers at the corrected head `956de99` are green: push
+[`46206238653`](https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206238653) and pull
+request #1 [`46206243058`](https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206243058),
+with `lint-and-unit`, `netns` and `package` all success.
+
+The intermediate docs head `4dd3b93` failed both triggers in `lint-and-unit` (push
+[`46206203589`](https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206203589), PR
+[`46206208638`](https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46206208638)) because
+`85596b5` committed the re-frozen manifest without the adapter file it binds; `netns` and `package`
+passed. The failure is preserved as a real CI result; `956de99` restores the binding and is the
+green executable head. The CI record commit is documentation only.
 
 ## 11. Scope freeze
 
