@@ -18,6 +18,6 @@
   "status": "retired",
   "retirement": "Phase VI-B (2026-11-27): the outstanding Phase V-C conditional authorization is retired without execution and without being consumed; no R1/R2 execution is authorized; a fresh candidate-bound authorization is required",
   "execution_manifest": "docs/r1-execution-manifest.json",
-  "execution_manifest_sha256": "5baf0326dd81dde89a12df35a6aba35aef9f87116c34d55d27212684e2c3c746",
+  "execution_manifest_sha256": "4f4fa00888a8aa4e0ffb87795aed13eec8e33b39675b0b440d77700ea1f406da",
   "candidate_note": "Regenerated candidate for a future grant; the VI-C and VI-D executions used separate authorization records (docs/r1-authorization-viic.json, docs/r1-authorization-viid.json)."
 }

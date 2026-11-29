@@ -234,6 +234,16 @@ BOUNDARY=0
 BOUNDARY_UTC=""
 BOUNDARY_EPOCH=0
 DEVICE_CLEANED=0
+RECOVERY_STATE=idle
+RECOVERY_FAILURE=""
+RECOVERY_DETAIL=""
+TS_WATCHDOG_ARMED_UTC=""
+TS_LAST_MUTATION_UTC=""
+TS_RECOVERY_STARTED_UTC=""
+TS_ABSENCE_VERIFIED_UTC=""
+TS_WATCHDOG_TEARDOWN_UTC=""
+TS_RUNTIME_REMOVED_UTC=""
+TS_FINAL_VERIFIED_UTC=""
 DEVICE_CLEANUP_STATUS=not_attempted
 DEVICE_CLEANUP_DETAIL=""
 LOCAL_CLEANED=0
@@ -621,12 +631,17 @@ RULES_NOW=""
 TABLE_NOW=""
 ROUTEGET_NOW=""
 device_snapshot() {
-    local out
-    out=$(rssh_err "echo '##RULES'; ip -6 rule show; echo '##TABLE'; ip -6 route show table $TABLE; echo '##GET'; ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF 2>&1 || true; echo '##END'") ||
+    local out rules_rc table_rc
+    out=$(rssh_err "printf '##RULES\n'; ip -6 rule show; printf '##RULES_RC=%s\n' \"\$?\"; printf '##TABLE\n'; ip -6 route show table $TABLE; printf '##TABLE_RC=%s\n' \"\$?\"; printf '##GET\n'; ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF 2>&1; printf '##GET_RC=%s\n' \"\$?\"; printf '##END\n'") ||
         return 1
-    RULES_NOW=$(printf '%s\n' "$out" | sed -n '/^##RULES$/,/^##TABLE$/p' | sed '1d;$d')
-    TABLE_NOW=$(printf '%s\n' "$out" | sed -n '/^##TABLE$/,/^##GET$/p' | sed '1d;$d')
-    ROUTEGET_NOW=$(printf '%s\n' "$out" | sed -n '/^##GET$/,/^##END$/p' | sed '1d;$d')
+    case "$out" in *"##END"*) ;; *) return 1 ;; esac
+    rules_rc=$(printf '%s\n' "$out" | sed -n 's/^##RULES_RC=//p' | head -1)
+    table_rc=$(printf '%s\n' "$out" | sed -n 's/^##TABLE_RC=//p' | head -1)
+    [ "$rules_rc" = "0" ] || return 1
+    [ "$table_rc" = "0" ] || return 1
+    RULES_NOW=$(printf '%s\n' "$out" | sed -n '/^##RULES$/,/^##RULES_RC=/p' | sed '1d;$d')
+    TABLE_NOW=$(printf '%s\n' "$out" | sed -n '/^##TABLE$/,/^##TABLE_RC=/p' | sed '1d;$d')
+    ROUTEGET_NOW=$(printf '%s\n' "$out" | sed -n '/^##GET$/,/^##GET_RC=/p' | sed '1d;$d')
     return 0
 }
 
@@ -854,12 +869,14 @@ install_step() { # step
     local out
     out=$(rsudo_err "sh '$RUNDIR/r2-install.sh' '$1' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$DEADLINE_EPOCH' '$RUNDIR'") ||
         fail device_mutation "device-local install of '$1' refused or failed: $out"
+    TS_LAST_MUTATION_UTC=$(utc)
 }
 
 withdraw_step() { # family (unicast|guard)
     local out
     out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' --step '$1' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
         fail device_mutation "withdrawal of the owned $1 object failed: $out"
+    TS_LAST_MUTATION_UTC=$(utc)
 }
 
 arm_timer() {
@@ -872,8 +889,9 @@ arm_timer() {
     TIMER_ARMED=1
     state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
     [ "$state" = "active" ] || fail device_mutation "device cleanup timer is not active ($state)"
+    TS_WATCHDOG_ARMED_UTC=$(utc)
     TIMER_ACCURACY=$(rssh "systemctl show sadr-r2-cleanup.timer -p AccuracyUSec" 2>/dev/null | cut -d= -f2 || true)
-    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s deadline=$DEADLINE_UTC"
+    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s deadline=$DEADLINE_UTC armed=$TS_WATCHDOG_ARMED_UTC"
 }
 
 # ---- Stage B: provider-table selection --------------------------------------
@@ -1034,19 +1052,15 @@ stage_e() {
 stage_f() {
     stage_enter stage_f "F full restoration (terminal protection retained to the last)"
 
-    # The provider lookup goes first, so no lookup survives its rules; then the
-    # owned table routes; the terminal rule is removed last.
-    local out
-    out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
-        fail cleanup "the ordered device cleanup failed: $out"
-    device_snapshot || fail cleanup "state read failed after the full restoration"
-    [ "$(count_at "$LOOKUP_PREF")" -eq 0 ] || fail cleanup "the experimental lookup rule still exists"
-    [ "$(count_at "$TERMINAL_PREF")" -eq 0 ] || fail cleanup "the terminal rule still exists"
-    if printf '%s\n' "$TABLE_NOW" | grep -qv '^$'; then
-        fail cleanup "table $TABLE is not empty after the restoration: $TABLE_NOW"
-    fi
-    [ -z "$(printf '%s\n' "$RULES_NOW" | grep -F "$SELECTOR" || true)" ] ||
-        fail cleanup "a rule for the synthetic source still exists after the restoration"
+    # The ordered cleanup and the positive absence verification are one path.
+    # The independent owned verification still runs with the watchdog and
+    # runtime present; the disarm happens only after both pass.
+    recovery_cleanup_and_verify ||
+        fail cleanup "RECOVERY_FAILED: $RECOVERY_FAILURE: $RECOVERY_DETAIL"
+    RULE_ABSENT=1
+    RULE_DELETED=1
+    RULE_CLEANUP_DETAIL="owned objects verified absent (device-local + independent owned verification)"
+    rsudo "cat '$RUNDIR/cleanup.log'" >"$OUT/device-cleanup.log" 2>/dev/null || true
 
     local l0 c0 e2_before
     l0=$(count_listener "$SELECTOR")
@@ -1063,11 +1077,13 @@ stage_f() {
     [ "$F_CONTROL" -eq "$CONTROL_N" ] || fail cleanup "the control flow was not restored"
     [ "$e2_delta" -ge "$MATCH_N" ] || fail cleanup "restored traffic did not return to the main path"
     verify_main_path F "$MATCH_N"
-    RULE_ABSENT=1
-    RULE_DELETED=1
-    RULE_CLEANUP_DETAIL="ordered cleanup_rc=0; lookup, table routes and terminal rule absent; original forwarding restored"
-    rsudo "cat '$RUNDIR/cleanup.log'" >"$OUT/device-cleanup.log" 2>/dev/null || true
-    stage_done stage_f pass "lookup, table routes and terminal rule removed in order; matching=$F_MATCH/$MATCH_N via the main path; control=$F_CONTROL/$CONTROL_N"
+    recovery_disarm ||
+        fail cleanup "RECOVERY_FAILED: $RECOVERY_FAILURE: $RECOVERY_DETAIL"
+    recovery_independent_verify post ||
+        fail cleanup "RECOVERY_FAILED: $RECOVERY_FAILURE: $RECOVERY_DETAIL"
+    RECOVERY_STATE=verified_final
+    TS_FINAL_VERIFIED_UTC=$(utc)
+    stage_done stage_f pass "lookup, table routes and terminal rule removed in order; matching=$F_MATCH/$MATCH_N via the main path; control=$F_CONTROL/$CONTROL_N; recovery=verified_final"
 }
 
 # ---- teardown and local cleanup --------------------------------------------
@@ -1133,9 +1149,139 @@ safe_runtime_dir_remove() {
     return "$rc"
 }
 
+recovery_device_verify() {
+    local out vrc=0
+    if [ -z "$RUNDIR" ] || ! rsudo "test -f '$RUNDIR/r2-cleanup.sh'" >/dev/null 2>&1; then
+        RECOVERY_FAILURE="DEVICE_VERIFIER_UNAVAILABLE"
+        RECOVERY_DETAIL="the deployed cleanup/verifier script is not available"
+        return 5
+    fi
+    out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' --verify '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || vrc=$?
+    vrc=${vrc:-0}
+    if [ "$vrc" -eq 0 ]; then
+        RECOVERY_DETAIL="device-local positive verification passed"
+        return 0
+    fi
+    RECOVERY_DETAIL="device-local positive verification rc=$vrc: $out"
+    case "$vrc" in
+        1) RECOVERY_FAILURE="OWNED_OBJECT_PRESENT" ;;
+        3) RECOVERY_FAILURE="FOREIGN_OR_PROTECTED_OBJECT" ;;
+        *) RECOVERY_FAILURE="UNTRUSTWORTHY_ABSENCE" ;;
+    esac
+    return "$vrc"
+}
+
+recovery_independent_verify() { # owned|post
+    local mode=${1:-post} vrc=0 verifier manifest want got
+    verifier="$ROOT/qualification/adapters/r2-verify-clean.sh"
+    manifest="$ROOT/docs/r1-execution-manifest.json"
+    if [ ! -f "$verifier" ]; then
+        RECOVERY_FAILURE="INDEPENDENT_VERIFIER_MISSING"
+        RECOVERY_DETAIL="$verifier not found"
+        return 5
+    fi
+    want=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["files"]["qualification/adapters/r2-verify-clean.sh"])' "$manifest" 2>/dev/null) || {
+        RECOVERY_FAILURE="MANIFEST_UNREADABLE"; RECOVERY_DETAIL="cannot read the verifier binding from $manifest"; return 5; }
+    got=$(sha256sum "$verifier" | awk '{print $1}')
+    if [ "$want" != "$got" ]; then
+        RECOVERY_FAILURE="INDEPENDENT_VERIFIER_HASH_MISMATCH"
+        RECOVERY_DETAIL="manifest=$want actual=$got"
+        return 5
+    fi
+    SADR_QUAL_ROUTER="$ROUTER" SADR_QUAL_SSH_KEY="$SSH_KEY" \
+        SADR_QUAL_KNOWN_HOSTS="${SADR_QUAL_KNOWN_HOSTS:-}" \
+        bash "$verifier" "--$mode" >"$OUT/recovery-verify-$mode.log" 2>&1 || vrc=$?
+    vrc=${vrc:-0}
+    if [ "$vrc" -eq 0 ]; then
+        RECOVERY_DETAIL="independent $mode verification passed"
+        return 0
+    fi
+    RECOVERY_DETAIL="independent $mode verification rc=$vrc: $(tail -c 600 "$OUT/recovery-verify-$mode.log" 2>/dev/null)"
+    RECOVERY_FAILURE="INDEPENDENT_VERIFICATION_FAILED"
+    return "$vrc"
+}
+
+recovery_cleanup_and_verify() {
+    case "$RECOVERY_STATE" in
+        verified|disarmed|verified_final) return 0 ;;
+    esac
+    [ -n "$TS_RECOVERY_STARTED_UTC" ] || TS_RECOVERY_STARTED_UTC=$(utc)
+    RECOVERY_STATE=recovering
+    local out crc=0 vrc=0 irc=0
+    if [ -n "$RUNDIR" ] && rsudo "test -f '$RUNDIR/r2-cleanup.sh'" >/dev/null 2>&1; then
+        out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || crc=$?
+        say "recovery cleanup rc=$crc $out"
+    fi
+    recovery_device_verify || vrc=$?
+    recovery_independent_verify owned || irc=$?
+    if [ "$vrc" -ne 0 ] && [ "$irc" -ne 0 ]; then
+        RECOVERY_STATE=failed
+        RECOVERY_DETAIL="device-local rc=$vrc; independent rc=$irc; $RECOVERY_DETAIL"
+        return 1
+    fi
+    RECOVERY_STATE=verified
+    RECOVERY_FAILURE=""
+    RECOVERY_DETAIL="positive absence verified (device-local rc=$vrc, independent rc=$irc)"
+    TS_ABSENCE_VERIFIED_UTC=$(utc)
+    return 0
+}
+
+recovery_disarm() {
+    case "$RECOVERY_STATE" in
+        verified|disarmed) ;;
+        *) RECOVERY_FAILURE="DISARM_WITHOUT_VERIFICATION"
+           RECOVERY_DETAIL="refusing to disarm before positive absence verification"; return 5 ;;
+    esac
+    local out rc=0 state state_rc trc
+    if [ "$TIMER_ARMED" -eq 1 ] && [ -z "$TS_WATCHDOG_TEARDOWN_UTC" ]; then
+        out=$(rsudo_err "systemctl stop sadr-r2-cleanup.timer" 2>&1) || rc=$?
+        state_rc=0
+        state=$(rssh_err "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>&1) || state_rc=$?
+        if [ "$state_rc" -ne 0 ]; then
+            RECOVERY_FAILURE="WATCHDOG_UNVERIFIABLE"
+            RECOVERY_DETAIL="timer state read failed: $state"
+            return 5
+        fi
+        case "$state" in
+            *ActiveState=active*)
+                RECOVERY_FAILURE="WATCHDOG_STILL_ACTIVE"
+                RECOVERY_DETAIL="timer stop rc=$rc; $state"
+                return 5 ;;
+        esac
+        TS_WATCHDOG_TEARDOWN_UTC=$(utc)
+        say "watchdog stopped (stop rc=$rc, state=$state) at $TS_WATCHDOG_TEARDOWN_UTC"
+    fi
+    if [ -n "$RUNDIR" ] && [ -z "$TS_RUNTIME_REMOVED_UTC" ]; then
+        rc=0
+        rsudo_err "sh '$RUNDIR/r2-cleanup.sh' --runtime-dir '$RUNDIR'" >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then safe_runtime_dir_remove || rc=$?; fi
+        trc=0
+        rsudo_err "test -e '$RUNDIR'" >/dev/null 2>&1 || trc=$?
+        case "$trc" in
+            0) RECOVERY_FAILURE="RUNTIME_DIR_PRESENT"; RECOVERY_DETAIL="runtime directory $RUNDIR still present"; return 5 ;;
+            1) TS_RUNTIME_REMOVED_UTC=$(utc) ;;
+            *) RECOVERY_FAILURE="RUNTIME_DIR_UNVERIFIABLE"; RECOVERY_DETAIL="runtime-directory absence read failed"; return 5 ;;
+        esac
+    fi
+    RECOVERY_STATE=disarmed
+    return 0
+}
+
+recovery_run() {
+    case "$RECOVERY_STATE" in
+        verified_final) return 0 ;;
+        failed) return 1 ;;
+    esac
+    recovery_cleanup_and_verify || return 1
+    recovery_disarm || return 1
+    recovery_independent_verify post || { RECOVERY_STATE=failed; return 1; }
+    RECOVERY_STATE=verified_final
+    TS_FINAL_VERIFIED_UTC=$(utc)
+    return 0
+}
+
 teardown_device() {
     [ "$DEVICE_CLEANED" -eq 1 ] && return 0
-    local rc=0 timer_out timer_rc cleanup_rc=0
     case "$RUNDIR" in
         /run/sadr-r2-[0-9]*-[0-9]*) ;;
         *)
@@ -1146,90 +1292,40 @@ teardown_device() {
             return 1
             ;;
     esac
-    stage_enter device_teardown "rule cleanup, then timer and runtime-directory teardown"
-
-    # Rules first, while the cleanup script and the armed timer still exist. If
-    # this runs after the runtime directory is removed, the fallback has nothing
-    # to execute and a failed run would leave the owned objects installed.
-    if [ "${RULE_ABSENT:-0}" -ne 1 ]; then
-        local out cleanup_rc=0
-        out=$(rsudo_err "sh '$RUNDIR/r2-cleanup.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || cleanup_rc=$?
-        say "teardown cleanup: rc=$cleanup_rc $out"
-        if device_snapshot; then
-            if [ "$(count_at "$LOOKUP_PREF")" -eq 0 ] && [ "$(count_at "$TERMINAL_PREF")" -eq 0 ] &&
-                ! printf '%s\n' "$TABLE_NOW" | grep -qv '^$'; then
-                RULE_ABSENT=1
-                RULE_DELETED=1
-                RULE_CLEANUP_DETAIL="all owned objects verified absent (teardown cleanup rc=$cleanup_rc)"
-            else
-                RULE_CLEANUP_DETAIL="owned objects remain after the teardown cleanup (rc=$cleanup_rc)"
-                rc=1
-            fi
-        else
-            RULE_CLEANUP_DETAIL="state read failed after the teardown cleanup"
-            rc=1
-        fi
+    stage_enter device_teardown "positive recovery verification, then watchdog and runtime teardown"
+    local rrc=0
+    recovery_run || rrc=$?
+    if [ "$rrc" -eq 0 ]; then
+        DEVICE_CLEANUP_STATUS=pass
+        DEVICE_CLEANED=1
+        RULE_ABSENT=1
+        RULE_DELETED=1
+        RULE_CLEANUP_DETAIL="owned objects verified absent (device-local + independent)"
+        DEVICE_CLEANUP_DETAIL="recovery=verified_final; rules=absent; timer and runtime torn down"
+    else
+        DEVICE_CLEANUP_STATUS=fail
+        DEVICE_CLEANUP_DETAIL="RECOVERY_FAILED: $RECOVERY_FAILURE: $RECOVERY_DETAIL"
+        RULE_CLEANUP_DETAIL="recovery not verified; owned state may remain"
     fi
-
-    # The timer is the independent recovery path: it is stopped only once the
-    # owned rules are verifiably gone, never before.
-    if [ "$TIMER_ARMED" -eq 1 ]; then
-        if [ "${RULE_ABSENT:-0}" -ne 1 ]; then
-            TIMER_TEARDOWN_STATUS=fail
-            TIMER_TEARDOWN_DETAIL="timer left armed: owned rules are not verified absent"
-            rc=1
-        else
-            timer_out=$(rsudo_err "systemctl stop sadr-r2-cleanup.timer" 2>&1) || timer_rc=$?
-            timer_rc=${timer_rc:-0}
-            if [ "$timer_rc" -eq 0 ]; then
-                TIMER_TEARDOWN_STATUS=pass
-                TIMER_TEARDOWN_DETAIL="timer stopped"
-            else
-                TIMER_TEARDOWN_STATUS=fail
-                TIMER_TEARDOWN_DETAIL="systemctl stop rc=$timer_rc: $timer_out"
-                rc=1
-            fi
-            local state
-            state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
-            if [ "$state" = "active" ]; then
-                TIMER_TEARDOWN_STATUS=fail
-                TIMER_TEARDOWN_DETAIL="timer still active"
-                rc=1
-            fi
-        fi
+    if [ -n "$TS_WATCHDOG_TEARDOWN_UTC" ]; then
+        TIMER_TEARDOWN_STATUS=pass
+        TIMER_TEARDOWN_DETAIL="watchdog stopped and verified inactive at $TS_WATCHDOG_TEARDOWN_UTC"
+    elif [ "$TIMER_ARMED" -eq 1 ]; then
+        TIMER_TEARDOWN_STATUS=fail
+        TIMER_TEARDOWN_DETAIL="watchdog retained: recovery is not verified"
     else
         TIMER_TEARDOWN_STATUS=not_needed
         TIMER_TEARDOWN_DETAIL="no timer was armed"
     fi
-
-    if [ "${RULE_ABSENT:-0}" -ne 1 ]; then
+    if [ -n "$TS_RUNTIME_REMOVED_UTC" ]; then
+        RUNDIR_CLEANUP_STATUS=pass
+        RUNDIR_CLEANUP_DETAIL="runtime directory absent at $TS_RUNTIME_REMOVED_UTC"
+    else
         RUNDIR_CLEANUP_STATUS=fail
-        RUNDIR_CLEANUP_DETAIL="runtime directory retained: the cleanup script is the recovery path while owned rules remain"
-        rc=1
-    else
-        rsudo "sh '$RUNDIR/r2-cleanup.sh' --runtime-dir '$RUNDIR'" >/dev/null 2>&1 || cleanup_rc=$?
-        if [ "$cleanup_rc" -ne 0 ]; then
-            safe_runtime_dir_remove || cleanup_rc=$?
-        fi
-        if rsudo "test -e '$RUNDIR'" >/dev/null 2>&1; then
-            RUNDIR_CLEANUP_STATUS=fail
-            RUNDIR_CLEANUP_DETAIL="runtime directory $RUNDIR still present"
-            rc=1
-        else
-            RUNDIR_CLEANUP_STATUS=pass
-            RUNDIR_CLEANUP_DETAIL="runtime directory $RUNDIR absent"
-        fi
-    fi
-    if [ "$rc" -eq 0 ]; then
-        DEVICE_CLEANUP_STATUS=pass
-        DEVICE_CLEANUP_DETAIL="lookup/table/terminal absent; timer=$TIMER_TEARDOWN_STATUS; runtime=$RUNDIR_CLEANUP_STATUS"
-        DEVICE_CLEANED=1
-    else
-        DEVICE_CLEANUP_STATUS=fail
-        DEVICE_CLEANUP_DETAIL="timer=$TIMER_TEARDOWN_STATUS; runtime=$RUNDIR_CLEANUP_STATUS; rules=$RULE_CLEANUP_DETAIL"
+        RUNDIR_CLEANUP_DETAIL="runtime directory retained: recovery is the executable path"
     fi
     stage_done device_teardown "$DEVICE_CLEANUP_STATUS" "$DEVICE_CLEANUP_DETAIL"
-    return "$rc"
+    return "$rrc"
 }
 
 verify_invariants() { # label class
@@ -1292,6 +1388,17 @@ write_result() {
     add_env RESULT_TIMER_TEARDOWN_DETAIL "$TIMER_TEARDOWN_DETAIL"
     add_env RESULT_RUNDIR_CLEANUP_STATUS "$RUNDIR_CLEANUP_STATUS"
     add_env RESULT_RUNDIR_CLEANUP_DETAIL "$RUNDIR_CLEANUP_DETAIL"
+    add_env RESULT_RECOVERY_STATE "$RECOVERY_STATE"
+    add_env RESULT_RECOVERY_FAILURE "$RECOVERY_FAILURE"
+    add_env RESULT_RECOVERY_DETAIL "$RECOVERY_DETAIL"
+    add_env RESULT_TS_BOUNDARY "$BOUNDARY_UTC"
+    add_env RESULT_TS_WATCHDOG_ARMED "$TS_WATCHDOG_ARMED_UTC"
+    add_env RESULT_TS_LAST_MUTATION "$TS_LAST_MUTATION_UTC"
+    add_env RESULT_TS_RECOVERY_STARTED "$TS_RECOVERY_STARTED_UTC"
+    add_env RESULT_TS_ABSENCE_VERIFIED "$TS_ABSENCE_VERIFIED_UTC"
+    add_env RESULT_TS_WATCHDOG_TEARDOWN "$TS_WATCHDOG_TEARDOWN_UTC"
+    add_env RESULT_TS_RUNTIME_REMOVED "$TS_RUNTIME_REMOVED_UTC"
+    add_env RESULT_TS_FINAL_VERIFICATION "$TS_FINAL_VERIFIED_UTC"
     add_env RESULT_SELECTOR "$SELECTOR"
     add_env RESULT_LOOKUP_PREF "$LOOKUP_PREF"
     add_env RESULT_TERMINAL_PREF "$TERMINAL_PREF"
@@ -1450,6 +1557,24 @@ result = {
                   "detail": env("RESULT_LOCAL_CLEANUP_DETAIL")},
         "device": {"status": env("RESULT_DEVICE_CLEANUP_STATUS", "not_attempted"),
                    "detail": env("RESULT_DEVICE_CLEANUP_DETAIL")},
+        "recovery": {
+            "verdict": "PASS" if env("RESULT_RECOVERY_STATE") == "verified_final"
+                       else ("NOT_ATTEMPTED" if env("RESULT_RECOVERY_STATE") in ("", "idle")
+                             else "RECOVERY_FAILED"),
+            "state": env("RESULT_RECOVERY_STATE", "idle"),
+            "failure": env("RESULT_RECOVERY_FAILURE"),
+            "detail": env("RESULT_RECOVERY_DETAIL"),
+            "timestamps": {
+                "mutation_boundary": env("RESULT_TS_BOUNDARY") or None,
+                "watchdog_armed": env("RESULT_TS_WATCHDOG_ARMED") or None,
+                "last_mutation": env("RESULT_TS_LAST_MUTATION") or None,
+                "recovery_started": env("RESULT_TS_RECOVERY_STARTED") or None,
+                "absence_verified": env("RESULT_TS_ABSENCE_VERIFIED") or None,
+                "watchdog_teardown": env("RESULT_TS_WATCHDOG_TEARDOWN") or None,
+                "runtime_removed": env("RESULT_TS_RUNTIME_REMOVED") or None,
+                "final_verification": env("RESULT_TS_FINAL_VERIFICATION") or None,
+            },
+        },
     },
     "paths": {
         "captures": {
@@ -1494,6 +1619,10 @@ if status == "fail":
         "source": env("RESULT_FAILING_SOURCE", ""),
     }
 path = pathlib.Path(out)
+recovery_path = path.with_name("recovery.json")
+recovery_tmp = recovery_path.with_name(recovery_path.name + ".tmp." + str(os.getpid()))
+recovery_tmp.write_text(json.dumps(result["cleanup"]["recovery"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+os.replace(recovery_tmp, recovery_path)
 tmp = path.with_name(path.name + ".tmp." + str(os.getpid()))
 tmp.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 os.replace(tmp, path)
@@ -1517,18 +1646,13 @@ on_exit() {
     if [ "$BOUNDARY" -eq 1 ] && [ "$DEVICE_CLEANED" -eq 0 ]; then
         teardown_device || true
     fi
-    if [ "$TIMER_ARMED" -eq 1 ] && [ "$DEVICE_CLEANED" -eq 0 ] && [ "$BOUNDARY" -eq 0 ]; then
-        rsudo "systemctl stop sadr-r2-cleanup.timer" >/dev/null 2>&1
-    fi
-    if [ -n "$RUNDIR" ] && [ "$DEVICE_CLEANED" -eq 0 ] && [ "$BOUNDARY" -eq 0 ]; then
-        safe_runtime_dir_remove || true
-    fi
     cleanup_local
     local cleanup_status=pass
-    local cleanup_detail="device=${DEVICE_CLEANUP_STATUS}; local=${LOCAL_CLEANUP_STATUS}"
+    local cleanup_detail="device=${DEVICE_CLEANUP_STATUS}; local=${LOCAL_CLEANUP_STATUS}; recovery=${RECOVERY_STATE}"
     if [ "$LOCAL_CLEANUP_STATUS" != "pass" ]; then cleanup_status=fail; fi
-    if [ "$BOUNDARY" -eq 1 ] && [ "$DEVICE_CLEANUP_STATUS" != "pass" ] && [ "$DEVICE_CLEANUP_STATUS" != "not_attempted" ]; then
+    if [ "$BOUNDARY" -eq 1 ] && [ "$RECOVERY_STATE" != "verified_final" ]; then
         cleanup_status=fail
+        cleanup_detail="RECOVERY_FAILED: ${RECOVERY_FAILURE:-UNVERIFIED}; ${RECOVERY_DETAIL:-no verified recovery}; $cleanup_detail"
     fi
     stage_enter exit_cleanup "final cleanup audit"
     stage_done exit_cleanup "$cleanup_status" "$cleanup_detail"
@@ -1555,8 +1679,8 @@ on_exit() {
     fi
     if [ "$RESULT_STATUS" = "pass" ] && [ "$cleanup_status" != "pass" ]; then
         RESULT_STATUS=fail
-        RESULT_CLASS=cleanup
-        RESULT_MESSAGE="cleanup failed: $cleanup_detail"
+        RESULT_CLASS=recovery
+        RESULT_MESSAGE="RECOVERY_FAILED: $cleanup_detail"
         FAILURE_STAGE=cleanup
         FAILING_STATUS=1
     fi

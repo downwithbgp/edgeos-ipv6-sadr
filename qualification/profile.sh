@@ -544,6 +544,16 @@ fi
 [ -n "${!var:-}" ] || { record "$id" "Execute authorized test" blocked "missing $var" ""; report execute; exit 1; }
 [ -n "${SADR_QUAL_CLEANUP_CMD:-}" ] || { record cleanup "Delete exact test objects" blocked "missing SADR_QUAL_CLEANUP_CMD" ""; report execute; exit 1; }
 [ -n "${SADR_QUAL_VERIFY_CMD:-}" ] || { record cleanup "Delete exact test objects" blocked "missing SADR_QUAL_VERIFY_CMD (cleanup verification)" ""; report execute; exit 1; }
+if [ "$(basename "$ADAPTER")" = "r2-canary.sh" ]; then
+    case "${SADR_QUAL_CLEANUP_CMD:-}" in
+        *r2-verify-clean.sh*) ;;
+        *) echo "FAIL: the R2 cleanup step must use the manifest-bound r2-verify-clean.sh" >&2; exit 2 ;;
+    esac
+    case "${SADR_QUAL_VERIFY_CMD:-}" in
+        *r2-verify-clean.sh*) ;;
+        *) echo "FAIL: the R2 cleanup verification must use the manifest-bound r2-verify-clean.sh" >&2; exit 2 ;;
+    esac
+fi
 export SADR_QUAL_CONFIG_FILE="$CONFIG"
 MUTATION_STARTED=1
 RESULT_FILE_MODE=0

@@ -35,10 +35,12 @@ render_routes() { cat "$routes" 2>/dev/null || true; }
 case "$*" in
   "-6 rule show")
     if [ "${FAKE_RULE_SHOW_MODE:-ok}" = "fail" ]; then exit 2; fi
+    if [ "${FAKE_RULE_SHOW_MODE:-ok}" = "garbage" ]; then echo 'this is not a rule'; exit 0; fi
     rule_show
     ;;
   "-6 route show table "*)
     if [ "${FAKE_ROUTE_SHOW_MODE:-ok}" = "fail" ]; then exit 2; fi
+    if [ "${FAKE_ROUTE_SHOW_MODE:-ok}" = "garbage" ]; then echo 'this is not a route'; exit 0; fi
     render_routes
     ;;
   "-6 rule add from "*" unreachable pref "*)
@@ -103,8 +105,14 @@ reset_state() {
     : >"$TMP/rules"
     : >"$TMP/routes"
     # A protected foreign rule and a foreign route must survive every operation.
-    printf '10410:\tfrom all lookup main suppress_prefixlength 0\n' >>"$TMP/rules"
-    printf '32766\tfrom all lookup main\n' >>"$TMP/rules"
+    {
+        printf '10410:\tfrom all lookup main suppress_prefixlength 0\n'
+        printf '10411:\tfrom all lookup main\n'
+        printf '10412:\tfrom all lookup main\n'
+        printf '10413:\tfrom all lookup main\n'
+        printf '10414:\tfrom all lookup main\n'
+        printf '32766:\tfrom all lookup main\n'
+    } >>"$TMP/rules"
 }
 
 run_install() { # step
@@ -112,6 +120,15 @@ run_install() { # step
         SADR_IP_BIN="$TMP/fake-ip" \
         bash "$ROOT/qualification/adapters/r2-install.sh" "$1" "$SEL" "$LOOKUP" "$TERM" \
         "$TABLE" "$DEST" "$VIA" "$DEV" "$2" "$RUNDIR"
+}
+
+run_verify() {
+    FAKE_RULES="$TMP/rules" FAKE_ROUTES="$TMP/routes" \
+        FAKE_RULE_SHOW_MODE="${FAKE_RULE_SHOW_MODE:-ok}" \
+        FAKE_ROUTE_SHOW_MODE="${FAKE_ROUTE_SHOW_MODE:-ok}" \
+        SADR_IP_BIN="$TMP/fake-ip" \
+        bash "$ROOT/qualification/adapters/r2-cleanup.sh" --verify \
+        "$SEL" "$LOOKUP" "$TERM" "$TABLE" "$DEST" "$VIA" "$DEV" "$TMP/log"
 }
 
 run_cleanup() {
@@ -366,6 +383,56 @@ else
     bad "install refused after a --step withdrawal; stage E cannot restore"
 fi
 
+# ---- positive absence verification (RI-1) -----------------------------------
+reset_state
+if run_verify; then ok "verification accepts a clean owned state"; else bad "verification rejected a clean owned state"; fi
+
+reset_state
+printf '21030:\tfrom %s lookup %s\n' "$SEL" "$TABLE" >>"$TMP/rules"
+rc=0; run_verify || rc=$?
+if [ "$rc" -eq 1 ]; then ok "verification reports a present owned lookup"; else bad "verification rc=$rc for a present owned lookup"; fi
+
+reset_state
+printf '21031:\tfrom %s unreachable\n' "$SEL" >>"$TMP/rules"
+rc=0; run_verify || rc=$?
+if [ "$rc" -eq 1 ]; then ok "verification reports a present owned terminal rule"; else bad "verification rc=$rc for a present terminal rule"; fi
+
+reset_state
+printf '%s via %s dev %s proto 194 metric 1024 pref medium\n' "${DEST%/128}" "$VIA" "$DEV" >>"$TMP/routes"
+rc=0; run_verify || rc=$?
+if [ "$rc" -eq 1 ]; then ok "verification reports a present owned unicast route"; else bad "verification rc=$rc for a present unicast route"; fi
+
+reset_state
+printf 'unreachable default dev lo proto 194 metric 4096 error -148 pref medium\n' >>"$TMP/routes"
+rc=0; run_verify || rc=$?
+if [ "$rc" -eq 1 ]; then ok "verification reports a present owned table guard"; else bad "verification rc=$rc for a present table guard"; fi
+
+reset_state
+printf '21030:\tfrom %s unreachable\n' "$SEL" >>"$TMP/rules"
+rc=0; run_verify || rc=$?
+if [ "$rc" -eq 3 ]; then ok "verification refuses a foreign rule at the owned priority"; else bad "verification rc=$rc for a foreign rule"; fi
+
+reset_state
+printf '%s via fd42::9 dev %s proto 194 metric 1024 pref medium\n' "${DEST%/128}" "$DEV" >>"$TMP/routes"
+rc=0; run_verify || rc=$?
+if [ "$rc" -eq 3 ]; then ok "verification refuses a foreign route at the owned prefix"; else bad "verification rc=$rc for a foreign route"; fi
+
+reset_state
+rc=0; FAKE_RULE_SHOW_MODE=fail run_verify || rc=$?
+if [ "$rc" -eq 5 ]; then ok "verification treats an unreadable rule table as untrusted"; else bad "verification rc=$rc for an unreadable rule table"; fi
+
+reset_state
+rc=0; FAKE_RULE_SHOW_MODE=garbage run_verify || rc=$?
+if [ "$rc" -eq 5 ]; then ok "verification treats malformed rule output as untrusted"; else bad "verification rc=$rc for malformed rule output"; fi
+
+reset_state
+rc=0; FAKE_ROUTE_SHOW_MODE=fail run_verify || rc=$?
+if [ "$rc" -eq 5 ]; then ok "verification treats an unreadable route table as untrusted"; else bad "verification rc=$rc for an unreadable route table"; fi
+
+reset_state
+rc=0; FAKE_ROUTE_SHOW_MODE=garbage run_verify || rc=$?
+if [ "$rc" -eq 5 ]; then ok "verification treats malformed route output as untrusted"; else bad "verification rc=$rc for malformed route output"; fi
+
 # ---- behavioral model of the rsudo privilege scope ---------------------------
 # Models `ssh host "sudo -n <cmd>"`: sudo elevates only the first command; the
 # rest of an && chain runs unprivileged. The Phase VI-F deploy did exactly
@@ -428,15 +495,15 @@ else
     bad "cleanup refused the target-rendered guard/host route"
 fi
 
-# ---- teardown state is initialized and defensive -----------------------------
-# An empty RULE_ABSENT made the integer tests fail, skipped the cleanup and
-# stopped the watchdog after stage B: the Phase VI-G false pass.
-# shellcheck disable=SC2016 # literal shell text matched in the adapter
+# ---- recovery state is initialized and centralized --------------------------
+# The multiple RULE_ABSENT branches are replaced by one state machine; the
+# Phase VI-G false pass cannot recur through an uninitialized variable.
 if grep -Fq 'RULE_ABSENT=0' "$ROOT/qualification/adapters/r2-canary.sh" &&
-    [ "$(grep -Fc '${RULE_ABSENT:-0}' "$ROOT/qualification/adapters/r2-canary.sh")" -eq 3 ]; then
-    ok "the teardown state is initialized and defensively checked"
+    grep -Fq 'RECOVERY_STATE=idle' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'recovery_run || rrc=' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "the recovery state is initialized and the teardown uses the state machine"
 else
-    bad "the teardown state is not initialized/defensive"
+    bad "the recovery state is not initialized/centralized"
 fi
 
 # ---- stage B activates the lookup before the source-specific route-get -------
@@ -480,6 +547,15 @@ if grep -Fq 'DEADLINE_EPOCH=$((BOUNDARY_EPOCH + DEADLINE))' "$ROOT/qualification
     ok "the device watchdog is anchored to the mutation-boundary deadline"
 else
     bad "the device watchdog is not boundary-anchored"
+fi
+
+# ---- one disarm transition and an explicit RECOVERY_FAILED --------------------
+if [ "$(grep -c 'systemctl stop sadr-r2-cleanup.timer' "$ROOT/qualification/adapters/r2-canary.sh")" -eq 1 ] &&
+    [ "$(grep -c 'safe_runtime_dir_remove' "$ROOT/qualification/adapters/r2-canary.sh")" -eq 2 ] &&
+    grep -Fq 'RECOVERY_FAILED' "$ROOT/qualification/adapters/r2-canary.sh"; then
+    ok "recovery has a single disarm transition and an explicit RECOVERY_FAILED"
+else
+    bad "recovery disarm is not consolidated or RECOVERY_FAILED is missing"
 fi
 
 echo "r2 tests: pass=$pass fail=$fail"

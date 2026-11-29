@@ -78,6 +78,11 @@ fi
 # route each). These run the same exact-match, foreign-refusal and verification
 # logic as the full cleanup; only the step selection differs.
 STEP_ONLY=""
+VERIFY_ONLY=0
+if [ "${1:-}" = "--verify" ]; then
+    VERIFY_ONLY=1
+    shift
+fi
 if [ "${1:-}" = "--step" ]; then
     STEP_ONLY=${2:?step required}
     shift 2
@@ -110,7 +115,7 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG"; }
 if [ -n "$RUNDIR" ]; then
     exec 9>"$RUNDIR/lock" || { log "cleanup: cannot open lock"; exit 2; }
     flock -w 10 9 || { log "cleanup: lock timeout"; exit 7; }
-    if [ -z "$STEP_ONLY" ]; then
+    if [ "$VERIFY_ONLY" -ne 1 ] && [ -z "$STEP_ONLY" ]; then
         : >"$RUNDIR/closed" || { log "cleanup: cannot close the window"; exit 2; }
     fi
 fi
@@ -119,6 +124,11 @@ fi
 # rule_bodies PREF: prints the body of every rule at that priority.
 rule_bodies() {
     rb_rules=$("$IP" -6 rule show 2>>"$LOG") || return 5
+    [ -n "$rb_rules" ] || { log "rule table: empty output; refusing to trust it"; return 5; }
+    if printf '%s\n' "$rb_rules" | awk 'NF && $0 !~ /^[0-9]+:/ { bad=1 } END { exit(bad ? 1 : 0) }'; then :; else
+        log "rule table: malformed output; refusing to trust it"
+        return 5
+    fi
     printf '%s\n' "$rb_rules" |
         awk -F'\t' -v p="$1:" '$1 == p { body = $2; sub(/[[:space:]]+$/, "", body); print body }'
 }
@@ -171,7 +181,14 @@ delete_exact_rule() {
 # ---- routes -----------------------------------------------------------------
 # table_routes: the whole table, or return 5 when it cannot be read.
 table_routes() {
-    "$IP" -6 route show table "$TABLE" 2>>"$LOG" || return 5
+    tr_out=$("$IP" -6 route show table "$TABLE" 2>>"$LOG") || return 5
+    if printf '%s\n' "$tr_out" | awk '
+        NF && $0 !~ /^([0-9a-fA-F:]+(\/[0-9]+)?|default|unreachable|blackhole|prohibit|throw|local|broadcast|multicast|anycast|nat|nexthop)([ \t]|$)/ { bad=1 }
+        END { exit(bad ? 1 : 0) }'; then :; else
+        log "route table: malformed output; refusing to trust it"
+        return 5
+    fi
+    printf '%s\n' "$tr_out"
 }
 
 # norm_prefix PREFIX: strip a /128 suffix so a host route compares equal
@@ -235,12 +252,13 @@ EOF
     # Delete with the configured prefix: `ip route del` matches it whether the
     # target renders the host route bare or with /128.
     if ! "$IP" -6 route del "$DEST" table "$TABLE" 2>>"$LOG"; then
-        if ! prefix_present; then
-            log "unicast: $DEST already deleted by a concurrent cleanup"
-            return 0
-        fi
-        log "unicast: delete failed for $DEST in table $TABLE"
-        return 4
+        prefix_present
+        pp=$?
+        case "$pp" in
+            0) log "unicast: delete failed for $DEST in table $TABLE"; return 4 ;;
+            1) log "unicast: $DEST already deleted by a concurrent cleanup"; return 0 ;;
+            *) log "unicast: verification read failed after a failed delete"; return 5 ;;
+        esac
     fi
     if prefix_present; then
         log "unicast: delete verification failed: $DEST still present in table $TABLE"
@@ -279,7 +297,9 @@ EOF
         return 0
     fi
     if ! "$IP" -6 route del unreachable default table "$TABLE" 2>>"$LOG"; then
-        dg_routes=$(table_routes) || true
+        dg_routes=$(table_routes)
+        dg_rc=$?
+        [ "$dg_rc" -eq 0 ] || { log "guard: verification read failed after a failed delete"; return 5; }
         if printf '%s\n' "$dg_routes" | grep -q '^unreachable default'; then
             log "guard: delete failed for the unreachable default in table $TABLE"
             return 4
@@ -299,6 +319,88 @@ EOF
     return 0
 }
 
+
+# ---- positive absence verification (RI-1) -----------------------------------
+# The only success condition for recovery: every owned object is verified
+# absent from trustworthy reads. A read failure or malformed/truncated output
+# is never absence. Exit: 0 owned absent; 1 an owned object is present;
+# 3 foreign/ambiguous object or protected RPDB change; 5 unreadable/untrusted.
+verify_owned_absence() {
+    vo_rules=$("$IP" -6 rule show 2>>"$LOG") || { log "verify: rule read failed"; return 5; }
+    [ -n "$vo_rules" ] || { log "verify: empty rule output; refusing to trust it"; return 5; }
+    if printf '%s\n' "$vo_rules" | awk 'NF && $0 !~ /^[0-9]+:/ { bad=1 } END { exit(bad ? 1 : 0) }'; then :; else
+        log "verify: malformed rule output; refusing to trust it"
+        return 5
+    fi
+    for vo_pref in "$LOOKUP_PREF" "$TERMINAL_PREF"; do
+        vo_body=$(rule_bodies "$vo_pref") || { log "verify: rule read at pref=$vo_pref failed"; return 5; }
+        [ -z "$vo_body" ] && continue
+        if [ "$vo_pref" = "$LOOKUP_PREF" ] && [ "$vo_body" = "from $SELECTOR lookup $TABLE" ]; then
+            log "verify: owned lookup rule still present"
+            return 1
+        fi
+        if [ "$vo_pref" = "$TERMINAL_PREF" ] && [ "$vo_body" = "from $SELECTOR unreachable" ]; then
+            log "verify: owned terminal rule still present"
+            return 1
+        fi
+        log "verify: foreign rule at pref=$vo_pref (body='$vo_body')"
+        return 3
+    done
+    if printf '%s\n' "$vo_rules" | grep -Fq "$SELECTOR"; then
+        log "verify: the selector appears in an unexpected RPDB rule"
+        return 3
+    fi
+    vo_protected=$(printf '%s\n' "$vo_rules" | grep -cE '^(1041[0-4]):' || true)
+    [ "$vo_protected" -eq 5 ] || { log "verify: protected rules 10410-10414 not intact (count=$vo_protected)"; return 3; }
+
+    vo_table=$("$IP" -6 route show table "$TABLE" 2>>"$LOG") || { log "verify: table read failed"; return 5; }
+    if printf '%s\n' "$vo_table" | awk '
+        NF && $0 !~ /^([0-9a-fA-F:]+(\/[0-9]+)?|default|unreachable|blackhole|prohibit|throw|local|broadcast|multicast|anycast|nat|nexthop)([ \t]|$)/ { bad=1 }
+        END { exit(bad ? 1 : 0) }'; then :; else
+        log "verify: malformed table output; refusing to trust it"
+        return 5
+    fi
+    vo_dest=$(norm_prefix "$DEST")
+    while IFS= read -r vo_line; do
+        [ -n "$vo_line" ] || continue
+        vo_first=${vo_line%% *}
+        vo_first=${vo_first%/128}
+        [ "$vo_first" = "$vo_dest" ] || continue
+        vo_words=$(printf ' %s ' "$vo_line" | tr -s ' ')
+        if has_words "$vo_words" " via $VIA " && has_words "$vo_words" " dev $DEV " &&
+            has_words "$vo_words" " proto 194 "; then
+            log "verify: owned unicast route still present"
+            return 1
+        fi
+        log "verify: foreign route at $DEST (line='$vo_line')"
+        return 3
+    done <<EOF
+$vo_table
+EOF
+    while IFS= read -r vo_line; do
+        [ -n "$vo_line" ] || continue
+        case "$vo_line" in
+            "unreachable default"*) ;;
+            *) continue ;;
+        esac
+        vo_words=$(printf ' %s ' "$vo_line" | tr -s ' ')
+        if has_words "$vo_words" " metric 4096 " && has_words "$vo_words" " proto 194 "; then
+            log "verify: owned unreachable default still present"
+            return 1
+        fi
+        log "verify: foreign unreachable default (line='$vo_line')"
+        return 3
+    done <<EOF
+$vo_table
+EOF
+    if printf '%s\n' "$vo_table" | grep -q 'proto 194'; then
+        log "verify: unexpected proto 194 route in table $TABLE"
+        return 3
+    fi
+    log "verify: owned lookup, terminal, unicast and default absent; protected RPDB rules intact"
+    return 0
+}
+
 # ---- ordered deletion -------------------------------------------------------
 # Continue after an individual failure so cleanup removes as much as it safely
 # can; the last failing step's code is what the caller receives.
@@ -307,6 +409,11 @@ EOF
 # verifiably absent. Deleting it while a lookup that selects the provider table
 # still exists would strip the protection the guard exists to provide; in that
 # case the guard is deliberately retained and the cleanup reports failure.
+if [ "$VERIFY_ONLY" -eq 1 ]; then
+    verify_owned_absence
+    exit $?
+fi
+
 rc=0
 
 # Single-object withdrawal for the staged experiment (stages C and D).
@@ -347,5 +454,11 @@ else
     [ "$step_rc" -ne 0 ] && { log "step terminal failed rc=$step_rc"; rc=$step_rc; }
 fi
 
+verify_owned_absence
+vrc=$?
+if [ "$vrc" -ne 0 ]; then
+    log "cleanup: final absence verification failed rc=$vrc"
+    [ "$rc" -eq 0 ] && rc=$vrc
+fi
 log "cleanup finished rc=$rc"
 exit "$rc"
