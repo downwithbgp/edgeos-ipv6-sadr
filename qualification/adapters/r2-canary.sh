@@ -854,6 +854,9 @@ require_capture_count() { # capture-name pattern: sets CAPTURE_COUNT or fails
 }
 phase() { # tag match_n control_n
     local e1_before e1_after expected
+    [ -f "$LISTEN_LOG" ] || fail dataplane_evidence "phase $1: the listener log is missing"
+    kill -0 "$LISTENER_PID" 2>/dev/null ||
+        fail dataplane_evidence "phase $1: the listener process is no longer running"
     # The baseline is not evidence: a capture that has not flushed yet is
     # treated as zero so the delta only grows. The post-phase read is strict.
     e1_before=0
@@ -1169,6 +1172,13 @@ stage_e() {
 # ---- Stage F: full restoration ----------------------------------------------
 stage_f() {
     stage_enter stage_f "F full restoration (terminal protection retained to the last)"
+    # Test-only seam: move the device deadline into the past *after* the last
+    # mutation so the late-recovery verdict is exercised deterministically.
+    # Never set in a real execution; only the off-device harness sets it.
+    if [ -n "${SADR_TEST_DEADLINE_SKEW:-}" ]; then
+        DEADLINE_EPOCH=$((DEADLINE_EPOCH - SADR_TEST_DEADLINE_SKEW))
+        say "TEST SEAM: device deadline skewed into the past by ${SADR_TEST_DEADLINE_SKEW}s"
+    fi
 
     # The ordered cleanup and the positive absence verification are one path.
     # The independent owned verification still runs with the watchdog and
@@ -1179,7 +1189,7 @@ stage_f() {
     RULE_DELETED=1
     RULE_CLEANUP_DETAIL="owned objects verified absent (device-local + independent owned verification)"
     rsudo "cat '$RUNDIR/cleanup.log'" >"$OUT/device-cleanup.log" 2>/dev/null || true
-    rsudo "cat '$RUNDIR/recovery-attempts.log'" >"$OUT/device-recovery-attempts.log" 2>/dev/null || true
+    capture_attempts_log
 
     local l0 c0 e2_before
     l0=$(count_listener "$SELECTOR")
@@ -1208,6 +1218,18 @@ stage_f() {
 }
 
 # ---- teardown and local cleanup --------------------------------------------
+capture_attempts_log() {
+    local tmp="$OUT/device-recovery-attempts.log.tmp"
+    [ -n "$RUNDIR" ] || return 0
+    rsudo "test -f '$RUNDIR/recovery-attempts.log'" >/dev/null 2>&1 || return 0
+    rsudo "cat '$RUNDIR/recovery-attempts.log'" >"$tmp" 2>/dev/null || true
+    # Never replace a captured log with an empty read: the runtime directory may
+    # already be gone, and a 0-byte file destroys the per-attempt evidence.
+    if [ -s "$tmp" ]; then mv "$tmp" "$OUT/device-recovery-attempts.log"; fi
+    rm -f "$tmp"
+    return 0
+}
+
 cleanup_local() {
     [ "$LOCAL_CLEANED" -eq 1 ] && return 0
     local had_e=0 rc=0 ns pid
@@ -1334,6 +1356,9 @@ recovery_cleanup_and_verify() {
     if [ -n "$RUNDIR" ] && rsudo "test -f '$RUNDIR/r2-recover.sh'" >/dev/null 2>&1; then
         out=$(rsudo_err "sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2" 2>&1) || crc=$?
         say "recovery attempts rc=$crc $out"
+        # Capture the per-attempt evidence here: the log is complete and the
+        # runtime directory is still present (disarm removes it later).
+        capture_attempts_log
         case "$crc" in
             0) ;;
             3) RECOVERY_FAILURE="FOREIGN_OR_PROTECTED_OBJECT" ;;
@@ -1372,11 +1397,16 @@ recovery_cleanup_and_verify() {
         late_by=$(( $(date -u +%s) - DEADLINE_EPOCH ))
         if [ "$late_by" -gt 0 ]; then
             DEADLINE_BREACH_SECONDS=$late_by
-            RESULT_STATUS=fail
-            RESULT_CLASS=deadline_breach
-            RESULT_MESSAGE="recovery verified absence ${late_by}s after the device deadline; qualification failure"
-            EXPERIMENT_STATUS=fail
-            say "DEADLINE: $RESULT_MESSAGE"
+            # Never mask an earlier failure with the breach classification.
+            if [ "$RESULT_STATUS" != "fail" ]; then
+                RESULT_STATUS=fail
+                RESULT_CLASS=deadline_breach
+                RESULT_MESSAGE="recovery verified absence ${late_by}s after the device deadline; qualification failure"
+                EXPERIMENT_STATUS=fail
+                say "DEADLINE: $RESULT_MESSAGE"
+            else
+                say "DEADLINE: recovery verified absence ${late_by}s after the device deadline (earlier failure retained)"
+            fi
         fi
     fi
     return 0
@@ -1447,10 +1477,13 @@ teardown_device() {
     fi
     stage_enter device_teardown "positive recovery verification, then watchdog and runtime teardown"
     local rrc=0
+    # Capture the per-attempt evidence before recovery_run may remove the
+    # runtime directory, and never truncate it with an empty read.
+    capture_attempts_log
     recovery_run || rrc=$?
-    # Per-attempt evidence is kept even when recovery failed and the runtime
-    # directory is (correctly) left in place.
-    rsudo "cat '$RUNDIR/recovery-attempts.log'" >"$OUT/device-recovery-attempts.log" 2>/dev/null || true
+    # The teardown path writes the attempt log during recovery: capture again
+    # afterwards, never truncating an existing copy with an empty read.
+    capture_attempts_log
     if [ "$rrc" -eq 0 ]; then
         DEVICE_CLEANUP_STATUS=pass
         DEVICE_CLEANED=1
@@ -1982,7 +2015,7 @@ execute_stages() {
     stage_d
     stage_e
     stage_f
-    EXPERIMENT_STATUS=pass
+    [ "$DEADLINE_BREACH_SECONDS" -gt 0 ] || EXPERIMENT_STATUS=pass
     verify_invariants F device_mutation
     if teardown_device; then
         :
@@ -2008,6 +2041,13 @@ if [ "$MODE" = "baseline" ]; then
     stage_enter controller_cleanup "controller resource cleanup"
     if cleanup_local; then
         stage_done controller_cleanup pass "$LOCAL_CLEANUP_DETAIL"
+        if [ "$DEADLINE_BREACH_SECONDS" -gt 0 ]; then
+            # The recovery itself succeeded, but the qualification failed: the
+            # deadline breach must not be reported as a pass.
+            RESULT_STATUS=fail
+            [ "$RESULT_CLASS" = "deadline_breach" ] || RESULT_CLASS=deadline_breach
+            exit 1
+        fi
         RESULT_STATUS=pass
         exit 0
     fi
@@ -2022,6 +2062,13 @@ if [ "$MODE" = "execute" ]; then
     stage_enter controller_cleanup "controller resource cleanup"
     if cleanup_local; then
         stage_done controller_cleanup pass "$LOCAL_CLEANUP_DETAIL"
+        if [ "$DEADLINE_BREACH_SECONDS" -gt 0 ]; then
+            # The recovery itself succeeded, but the qualification failed: the
+            # deadline breach must never be reported as a pass.
+            RESULT_STATUS=fail
+            [ "$RESULT_CLASS" = "deadline_breach" ] || RESULT_CLASS=deadline_breach
+            exit 1
+        fi
         RESULT_STATUS=pass
         exit 0
     fi

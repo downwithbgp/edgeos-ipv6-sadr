@@ -228,6 +228,7 @@ occ() { # counter-name -> prints the new count
 }
 matches() { case "\$cmd" in *"\$1"*) return 0 ;; esac; return 1; }
 
+
 snap() { SADR_SNAPSHOT=1 nsenter -t $TARGET_PID -n -m /bin/sh "$TMP/snapshot.sh" 2>/dev/null || true; }
 if [ -f "$TMP/inj/dead" ]; then snap; echo "ssh: connect to host target port 22: Connection timed out" >&2; exit 255; fi
 if [ -f "$TMP/inj/armed" ]; then
@@ -284,6 +285,12 @@ EOF
 #!/bin/bash
 case " \$* " in
     *" -w "*) exec /usr/bin/tcpdump "\$@" ;;
+esac
+# Only the endpoint evidence captures are injectable; the source capture and
+# live captures pass through.
+case "\$*" in
+    *"/e2.pcap"*|*"/e3.pcap"*) ;;
+    *) exec /usr/bin/tcpdump "\$@" ;;
 esac
 if [ -f "$TMP/inj/capture-fail" ]; then
     echo "tcpdump: error reading dump file: Invalid argument" >&2

@@ -192,6 +192,10 @@ run_adapter_scenario() { # NAME EXPECT INJECTION-DESCRIPTION [env ...]
         failed_retained) expect_failed_retained || ok=0 ;;
         teardown_failed) expect_teardown_failed || ok=0 ;;
     esac
+    if [ "$VERDICT" = "PASS" ] && [ ! -s "$dir/device-recovery-attempts.log" ]; then
+        echo "  per-attempt recovery evidence is missing or empty"
+        ok=0
+    fi
     record "$name" "$expect" "$injection" "$rc" "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
     if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
     reset_injection
@@ -379,6 +383,62 @@ scenario_foreign_objects() {
         "$before" "$after" "" "" "cleanup refused (3) and preserved the foreign rule" "$t0" "$t1"
     if [ "$ok" -eq 1 ]; then pass foreign_objects; else fail foreign_objects; fi
     ip netns exec "$TARGET_NS" ip -6 rule del from fd42:befa::1 unreachable pref 21030 2>/dev/null || true
+    reset_injection
+}
+
+scenario_deadline_breach_verdict() {
+    only_selected deadline_breach_verdict || return 0
+    # Recovery succeeds but after the device deadline. The controller-side
+    # verdict must fail (a qualification failure) while the verified absence and
+    # the recovery verdict remain separately reported. The deadline is moved
+    # into the past after arming through the explicit test seam, so the case is
+    # deterministic rather than timing-dependent.
+    local dir="$MATRIX/deadline_breach_verdict" before after t0 t1 rc=0
+    reset_injection
+    mkdir -p "$dir"
+    rm -f "$dir/stages.jsonl" "$dir/adapter-result.json"
+    kernel_state
+    before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    set +e
+    run_adapter "$dir" SADR_TEST_DEADLINE_SKEW=120 >"$dir/console.log" 2>&1
+    rc=$?
+    set -e
+    t1=$(date -u +%s)
+    kernel_state
+    after=$(kernel_state_json)
+    VERDICT=$(result_field "$dir/adapter-result.json" cleanup.recovery.verdict)
+    FAILURE=$(result_field "$dir/adapter-result.json" failure.message)
+    CLASS=$(result_field "$dir/adapter-result.json" failure.class)
+    STAGE=$(result_field "$dir/adapter-result.json" failure.stage)
+    local breach status late
+    breach=$(result_field "$dir/adapter-result.json" cleanup.recovery.deadline_breach_seconds)
+    status=$(result_field "$dir/adapter-result.json" status)
+    late=$(grep -c 'late=1' "$dir/device-recovery-attempts.log" 2>/dev/null || true)
+    echo "--- deadline_breach_verdict (recovery verified after the device deadline)"
+    echo "  before: $before"
+    echo "  after:  $after"
+    echo "  adapter rc=$rc status=${status:-<none>} class=${CLASS:-<none>} stage=${STAGE:-<none>} verdict=${VERDICT:-<none>}"
+    echo "  deadline_breach_seconds=${breach:-<none>} late attempts=$late"
+    echo "  failure: ${FAILURE:-<none>}"
+    local ok=1
+    assert_protected || ok=0
+    [ "$rc" -ne 0 ] || { echo "  a late verified recovery was reported as a pass"; ok=0; }
+    [ "$status" = "fail" ] || { echo "  the result status is not fail"; ok=0; }
+    [ "$VERDICT" = "PASS" ] || { echo "  the recovery verdict is not the separately reported PASS"; ok=0; }
+    [ "$CLASS" = "deadline_breach" ] || { echo "  the failure class is not deadline_breach"; ok=0; }
+    printf '%s' "$FAILURE" | grep -qi 'deadline' || { echo "  the failure does not name the deadline"; ok=0; }
+    case "$breach" in ''|*[!0-9]*) ok=0 ;; *) [ "$breach" -gt 0 ] || ok=0 ;; esac
+    [ "$late" -ge 1 ] || { echo "  the late attempt is not recorded in the device log"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    timer_armed_state && { echo "  watchdog still armed"; ok=0; }
+    [ "$KS_RUNDIR" -eq 0 ] || { echo "  runtime directories remain: $KS_RUNDIR"; ok=0; }
+    [ -s "$dir/device-recovery-attempts.log" ] || { echo "  per-attempt evidence is missing"; ok=0; }
+
+    record deadline_breach_verdict failed_retained_capture \
+        "verified recovery after the device deadline must fail the qualification while reporting the recovery verdict separately" \
+        "$rc" "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass deadline_breach_verdict; else fail deadline_breach_verdict; fi
     reset_injection
 }
 
@@ -666,6 +726,7 @@ scenario_concurrent_cleanup
 scenario_foreign_objects
 scenario_independent_verifier_failure
 scenario_capture_read_failure
+scenario_deadline_breach_verdict
 scenario_deadline_and_closed
 
 echo

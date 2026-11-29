@@ -71,7 +71,8 @@ case "$RUNDIR" in *..*) die 2 "runtime directory contains '..'" ;; esac
 [ "$(dirname "$RUNDIR")" = "$RUN_ROOT" ] || die 2 "runtime directory is not directly under $RUN_ROOT"
 printf '%s' "$MAX_ATTEMPTS" | grep -Eq '^[1-9]$' || die 2 "MAX_ATTEMPTS must be 1-9"
 printf '%s' "$INTERVAL" | grep -Eq '^[0-9]{1,2}$' || die 2 "INTERVAL must be 0-99"
-printf '%s' "$ATTEMPT_TIMEOUT" | grep -Eq '^[0-9]{1,3}$' || die 2 "ATTEMPT_TIMEOUT must be 0-999"
+printf '%s' "$DEADLINE_EPOCH" | grep -Eq '^[0-9]{1,12}$' || die 2 "DEADLINE_EPOCH must be a UTC epoch"
+printf '%s' "$ATTEMPT_TIMEOUT" | grep -Eq '^[1-9][0-9]{0,2}$' || die 2 "ATTEMPT_TIMEOUT must be 1-999"
 printf '%s' "$VERIFY_TIMEOUT" | grep -Eq '^[0-9]{1,3}$' || die 2 "VERIFY_TIMEOUT must be 0-999"
 
 CLEANUP="$RUNDIR/r2-cleanup.sh"
@@ -99,14 +100,29 @@ bounded() {
         timeout "$_b_seconds" "$@"
         return $?
     fi
-    "$@" &
-    _b_pid=$!
+    _b_group=0
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$@" &
+        _b_pid=$!
+        _b_group=1
+    else
+        "$@" &
+        _b_pid=$!
+    fi
     _b_waited=0
     while kill -0 "$_b_pid" 2>/dev/null; do
         if [ "$_b_waited" -ge "$_b_seconds" ]; then
-            kill -TERM "$_b_pid" 2>/dev/null
+            if [ "$_b_group" -eq 1 ]; then
+                kill -TERM "-$_b_pid" 2>/dev/null
+            else
+                kill -TERM "$_b_pid" 2>/dev/null
+            fi
             sleep 1
-            kill -KILL "$_b_pid" 2>/dev/null
+            if [ "$_b_group" -eq 1 ]; then
+                kill -KILL "-$_b_pid" 2>/dev/null
+            else
+                kill -KILL "$_b_pid" 2>/dev/null
+            fi
             wait "$_b_pid" 2>/dev/null
             return 124
         fi

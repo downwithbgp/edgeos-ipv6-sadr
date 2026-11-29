@@ -71,6 +71,7 @@ rc=0; run_locked >/dev/null 2>&1 || rc=$?
 # ---- the harness entry points take the lock before sourcing -----------------
 start=$fail
 for f in run.sh matrix.sh watchdog.sh; do
+    # shellcheck disable=SC2016 # literal shell pattern being matched
     grep -Fq 'lock.sh" bash "$0" "$@"' "$ROOT/test/recovery/$f" ||
         bad "$f does not take the execution lock"
 done
