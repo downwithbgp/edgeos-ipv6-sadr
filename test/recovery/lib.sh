@@ -10,6 +10,9 @@
 # real host systemd transient timer whose target nsenters the target namespace.
 # Nothing reaches the production router or the host default routing namespace.
 
+# The exclusive execution lock is taken by the entry scripts (lock.sh) before
+# this file is sourced, so a conflicting invocation never reaches this code.
+
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CTRL_NS=sadr-r2-c
 TARGET_NS=sadr-r2-t
@@ -22,6 +25,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/vih-e2e.XXXXXX")
 EVID=${SADR_RECOVERY_EVIDENCE:-${TMPDIR:-/tmp}/vih-e2e-evidence}
 mkdir -p "$EVID"
 TARGET_PID=""
+CREATED_NS=()
 FAILS=0
 RD=""
 pass() { echo "PASS: $*"; }
@@ -32,7 +36,7 @@ cleanup() {
     set +e
     systemctl stop sadr-r2-cleanup.timer sadr-r2-cleanup.service 2>/dev/null
     systemctl reset-failed sadr-r2-cleanup.timer sadr-r2-cleanup.service 2>/dev/null
-    for n in $(ip netns list 2>/dev/null | awk '{print $1}' | grep -E '^sadr-(e|r2)'); do
+    for n in ${CREATED_NS[@]+"${CREATED_NS[@]}"}; do
         ip netns del "$n" 2>/dev/null
     done
     [ -n "$TARGET_PID" ] && kill "$TARGET_PID" 2>/dev/null
@@ -68,9 +72,31 @@ CLEANUP_SHA=$(sha256sum "$CLEANUP" | awk '{print $1}')
 INSTALL_SHA=$(sha256sum "$INSTALL" | awk '{print $1}')
 RECOVER_SHA=$(sha256sum "$RECOVER" | awk '{print $1}')
 
+# A free lock proves no other execution is active, so anything left behind is
+# dead evidence from an earlier run. It is never silently deleted: the operator
+# is told exactly what to clear.
+assert_no_stale_resources() {
+    local n stale=""
+    for n in "$CTRL_NS" "$TARGET_NS"; do
+        if ip netns list 2>/dev/null | awk '{print $1}' | grep -qx "$n"; then stale="$stale namespace:$n"; fi
+    done
+    for n in /run/sadr-r2-*; do
+        [ -d "$n" ] && stale="$stale dir:$n"
+    done
+    case "$(systemctl show sadr-r2-cleanup.timer -p LoadState 2>/dev/null)" in
+        *LoadState=loaded*) stale="$stale unit:sadr-r2-cleanup.timer" ;;
+    esac
+    if [ -n "$stale" ]; then
+        echo "BLOCKED: stale qualification resources:$stale" >&2
+        echo "         the lock is free, so no other execution is active; clear them explicitly" >&2
+        exit 3
+    fi
+}
+
 setup() {
-    ip netns add "$CTRL_NS"
-    ip netns add "$TARGET_NS"
+    assert_no_stale_resources
+    ip netns add "$CTRL_NS" && CREATED_NS+=("$CTRL_NS")
+    ip netns add "$TARGET_NS" && CREATED_NS+=("$TARGET_NS")
     ip netns exec "$CTRL_NS" ip link add veth-c type veth peer name veth-t
     ip netns exec "$CTRL_NS" ip link set veth-t netns "$TARGET_NS"
     ip netns exec "$CTRL_NS" ip link set veth-c up
@@ -250,6 +276,22 @@ fi
 exit \$rc
 EOF
     chmod +x "$TMP/bin/ssh"
+
+    # Capture-read injection seam. Live captures (-w) pass through; a read (-r)
+    # fails while the marker exists, which is how the zero-delivery capture
+    # regression is driven.
+    cat >"$TMP/bin/tcpdump" <<EOF
+#!/bin/bash
+case " \$* " in
+    *" -w "*) exec /usr/bin/tcpdump "\$@" ;;
+esac
+if [ -f "$TMP/inj/capture-fail" ]; then
+    echo "tcpdump: error reading dump file: Invalid argument" >&2
+    exit 1
+fi
+exec /usr/bin/tcpdump "\$@"
+EOF
+    chmod +x "$TMP/bin/tcpdump"
 }
 
 # reset_injection: clear injection state and any leftover device state, so each

@@ -16,6 +16,10 @@
 #
 # Evidence: $SADR_RECOVERY_EVIDENCE/matrix/<scenario>/{record.json,adapter-result.json,logs}
 set -euo pipefail
+if [ "${SADR_QUAL_LOCKED:-0}" != 1 ]; then
+    export SADR_QUAL_LOCKED=1
+    exec "$(cd "$(dirname "$0")" && pwd)/lock.sh" bash "$0" "$@"
+fi
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
@@ -77,6 +81,19 @@ d = {
 open(dst, "w", encoding="utf-8").write(json.dumps(d, indent=1) + "\n")
 open(recs, "a", encoding="utf-8").write(json.dumps(d) + "\n")
 PY
+}
+
+stage_status() { # stages-file stage
+    python3 - "$1" "$2" <<'PYSTAGE'
+import json, sys
+try:
+    for line in open(sys.argv[1], encoding="utf-8"):
+        d = json.loads(line)
+        if d.get("stage") == sys.argv[2] and d.get("event") == "done":
+            print(d.get("status", ""))
+except FileNotFoundError:
+    pass
+PYSTAGE
 }
 
 timer_armed_state() { case "$KS_TIMER" in */active) return 0 ;; *) return 1 ;; esac; }
@@ -365,6 +382,104 @@ scenario_foreign_objects() {
     reset_injection
 }
 
+scenario_capture_read_failure() {
+    only_selected capture_read_failure || return 0
+    # A capture read fails during phase C, where zero matching delivery is the
+    # expected *successful* outcome. The corrected adapter must reject the
+    # invalid observation as a dataplane evidence failure even though the
+    # positive control was delivered, and recovery must then run correctly.
+    local dir="$MATRIX/capture_read_failure" before after t0 t1 rc=0 fired=0 _i job
+    reset_injection
+    mkdir -p "$dir"
+    # A stale stage log from an earlier run must not satisfy the wait for phase C.
+    rm -f "$dir/stages.jsonl" "$dir/adapter-result.json"
+    kernel_state
+    before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    run_adapter "$dir" >"$dir/console.log" 2>&1 &
+    job=$!
+    for _i in $(seq 1 1600); do
+        grep -q 'stage_c' "$dir/stages.jsonl" 2>/dev/null && { fired=1; break; }
+        sleep 0.05
+    done
+    : >"$TMP/inj/capture-fail"
+    set +e
+    wait "$job"
+    rc=$?
+    set -e
+    rm -f "$TMP/inj/capture-fail"
+    t1=$(date -u +%s)
+    kernel_state
+    after=$(kernel_state_json)
+    VERDICT=$(result_field "$dir/adapter-result.json" cleanup.recovery.verdict)
+    FAILURE=$(result_field "$dir/adapter-result.json" failure.message)
+    CLASS=$(result_field "$dir/adapter-result.json" failure.class)
+    STAGE=$(result_field "$dir/adapter-result.json" failure.stage)
+    local ctl
+    ctl=$(tcpdump -nn -r "$dir/e2.pcap" 2>/dev/null | grep -c 'fd42:900::a3' || true)
+    echo "--- capture_read_failure (matching capture read fails in zero-delivery phase C)"
+    echo "  before: $before"
+    echo "  after:  $after"
+    echo "  adapter rc=$rc class=${CLASS:-<none>} stage=${STAGE:-<none>} verdict=${VERDICT:-<none>}"
+    echo "  positive control datagrams at DEST: $ctl"
+    echo "  failure: ${FAILURE:-<none>}"
+    local ok=1
+    assert_protected || ok=0
+    [ "$fired" -eq 1 ] || { echo "  phase C was never reached"; ok=0; }
+    [ "$rc" -ne 0 ] || { echo "  the adapter accepted an invalid matching-flow observation"; ok=0; }
+    [ "$CLASS" = "dataplane_evidence" ] || { echo "  the failure is not a dataplane evidence failure"; ok=0; }
+    printf '%s' "$FAILURE" | grep -qi 'capture' || { echo "  the failure does not name the capture"; ok=0; }
+    [ "$STAGE" = "stage_c" ] || { echo "  the failure is not attributed to the zero-delivery phase"; ok=0; }
+    [ "$ctl" -ge 1 ] || { echo "  the positive control was not delivered; the scenario is inconclusive"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain after the required recovery: $KS_OWNED"; ok=0; }
+    timer_armed_state && { echo "  watchdog still armed"; ok=0; }
+    [ "$KS_RUNDIR" -eq 0 ] || { echo "  runtime directories remain: $KS_RUNDIR"; ok=0; }
+
+    # Pre-correction demonstration: the same injection against the accepted
+    # Phase VI-H adapter, whose count_pcap turns a failed read into zero.
+    local old="$TMP/precorr" odir="$MATRIX/capture_read_failure_precorrection" old_rc=0 old_status=""
+    mkdir -p "$old" "$odir"
+    rm -f "$odir/stages.jsonl" "$odir/adapter-result.json"
+    cp -a "$ROOT/qualification" "$old/qualification"
+    cp -a "$ROOT/docs" "$old/docs"
+    if ! git -C "$ROOT" show 634d862:qualification/adapters/r2-canary.sh >"$old/qualification/adapters/r2-canary.sh"; then
+        echo "  cannot materialise the pre-correction adapter"
+        ok=0
+    fi
+    local old_sha
+    old_sha=$(sha256sum "$old/qualification/adapters/r2-canary.sh" | awk '{print $1}')
+    reset_injection
+    SADR_TEST_ADAPTER_PATH="$old/qualification/adapters/r2-canary.sh" SADR_TEST_ADAPTER_SHA="$old_sha" \
+        run_adapter "$odir" >"$odir/console.log" 2>&1 &
+    job=$!
+    for _i in $(seq 1 1600); do
+        grep -q 'stage_c' "$odir/stages.jsonl" 2>/dev/null && break
+        sleep 0.05
+    done
+    : >"$TMP/inj/capture-fail"
+    set +e
+    wait "$job"
+    old_rc=$?
+    set -e
+    rm -f "$TMP/inj/capture-fail"
+    old_status=$(stage_status "$odir/stages.jsonl" stage_c)
+    echo "  pre-correction adapter: rc=$old_rc stage_c=${old_status:-<none>} (a false PASS at the phase is expected)"
+    [ "$old_status" = "pass" ] || { echo "  the pre-correction adapter did not reproduce the false PASS"; ok=0; }
+
+    record capture_read_failure failed_retained_capture \
+        "matching-flow capture read fails during the zero-delivery phase C; the pre-correction adapter accepts it as zero delivery" \
+        "$rc" "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
+    python3 - "$dir/record.json" "$old_rc" "$old_status" <<'PYJSON'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p, encoding="utf-8"))
+d["precorrection"] = {"adapter_exit": int(sys.argv[2]), "stage_c_status": sys.argv[3]}
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=1) + "\n")
+PYJSON
+    if [ "$ok" -eq 1 ]; then pass capture_read_failure; else fail capture_read_failure; fi
+    reset_injection
+}
+
 scenario_independent_verifier_failure() {
     only_selected independent_verifier_failure || return 0
     # The independent verifier is unavailable (its hash no longer matches the
@@ -550,6 +665,7 @@ scenario_partial_cleanup
 scenario_concurrent_cleanup
 scenario_foreign_objects
 scenario_independent_verifier_failure
+scenario_capture_read_failure
 scenario_deadline_and_closed
 
 echo

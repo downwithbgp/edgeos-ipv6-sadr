@@ -821,14 +821,45 @@ pcap_count() { # capture-name pattern
     n=$(printf '%s\n' "$out" | grep -c "$2" || true)
     printf '%s\n' "$n"
 }
-count_pcap() { # capture-name pattern: an untrusted read fails the qualification
-    local n
-    n=$(pcap_count "$1" "$2") || fail dataplane_evidence "$CAPTURE_ERROR"
-    printf '%s\n' "$n"
+CAPTURE_COUNT=""
+CAPTURE_OUT=""
+# Both the decoded capture and the error are communicated through globals: a
+# fail() — or a variable assignment — inside "$( ... )" only affects the
+# subshell, so an evidence failure would otherwise be lost or arrive empty.
+pcap_collect() { # capture-name: sets CAPTURE_OUT, or CAPTURE_ERROR and rc 5
+    local file="$OUT/$1.pcap" out rc=0 pid=""
+    CAPTURE_ERROR=""
+    CAPTURE_OUT=""
+    if [ ! -f "$file" ]; then CAPTURE_ERROR="capture $1 is missing"; return 5; fi
+    if [ ! -s "$file" ]; then CAPTURE_ERROR="capture $1 is empty"; return 5; fi
+    out=$(tcpdump -nn -r "$file" 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        CAPTURE_ERROR="capture $1 is unparseable (rc=$rc): $(printf '%s' "$out" | tail -c 200)"
+        return 5
+    fi
+    case "$1" in
+        e1) pid=${E1_PCAP:-} ;;
+        e2) pid=${E2_PCAP:-} ;;
+        e3) pid=${E3_PCAP:-} ;;
+    esac
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        CAPTURE_ERROR="capture $1 process is no longer running"
+        return 5
+    fi
+    CAPTURE_OUT=$out
+}
+require_capture_count() { # capture-name pattern: sets CAPTURE_COUNT or fails
+    pcap_collect "$1" || fail dataplane_evidence "$CAPTURE_ERROR"
+    CAPTURE_COUNT=$(printf '%s\n' "$CAPTURE_OUT" | grep -c "$2" || true)
 }
 phase() { # tag match_n control_n
     local e1_before e1_after expected
-    e1_before=$(count_pcap e1 '^[0-9]')
+    # The baseline is not evidence: a capture that has not flushed yet is
+    # treated as zero so the delta only grows. The post-phase read is strict.
+    e1_before=0
+    if pcap_collect e1; then
+        e1_before=$(printf '%s\n' "$CAPTURE_OUT" | grep -c '^[0-9]' || true)
+    fi
     ( ip netns exec "$NS_E1" python3 "$OUT/send.py" "$SELECTOR" "$DEST" "$PORT" \
         "$2" "$INTERVAL" "m-$1" "$HOPLIMIT" ) &
     local mpid=$!
@@ -839,7 +870,8 @@ phase() { # tag match_n control_n
     # Sender observation: the phase's datagrams must be visible at the source
     # capture. Without it, a zero at the destination could just mean nothing was
     # sent, which is not evidence of rejection.
-    e1_after=$(count_pcap e1 '^[0-9]')
+    require_capture_count e1 '^[0-9]'
+    e1_after=$CAPTURE_COUNT
     expected=$(( $2 + $3 ))
     [ $((e1_after - e1_before)) -ge "$expected" ] ||
         fail dataplane_evidence \
@@ -900,7 +932,6 @@ stage_a() {
     stage_done stage_a pass "matching=$A_MATCH/$MATCH_N control=$A_CONTROL/$CONTROL_N via the main table (E2)"
 }
 
-count_e3() { count_pcap e3 "$SELECTOR"; }
 
 # ---- device mutation helpers ------------------------------------------------
 deploy_runtime() {
@@ -1004,14 +1035,18 @@ stage_b() {
     local l0 c0 e3_before e2_before
     l0=$(count_listener "$SELECTOR")
     c0=$(count_listener "$CTRLSRC")
-    e3_before=$(count_e3)
-    e2_before=$(count_pcap e2 "$SELECTOR")
+    require_capture_count e3 "$SELECTOR"
+    e3_before=$CAPTURE_COUNT
+    require_capture_count e2 "$SELECTOR"
+    e2_before=$CAPTURE_COUNT
     phase b "$MATCH_N" "$CONTROL_N"
     B_MATCH=$(( $(count_listener "$SELECTOR") - l0 ))
     B_CONTROL=$(( $(count_listener "$CTRLSRC") - c0 ))
     local e3_delta e2_delta
-    e3_delta=$(( $(count_e3) - e3_before ))
-    e2_delta=$(( $(count_pcap e2 "$SELECTOR") - e2_before ))
+    require_capture_count e3 "$SELECTOR"
+    e3_delta=$((CAPTURE_COUNT - e3_before))
+    require_capture_count e2 "$SELECTOR"
+    e2_delta=$((CAPTURE_COUNT - e2_before))
     say "B matching-delivered=$B_MATCH control=$B_CONTROL provider=$e3_delta at-dest=$e2_delta"
 
     # The provider path is proven by the next-hop MAC and the endpoint capture;
@@ -1044,14 +1079,18 @@ stage_c() {
     local l0 c0 e3_before e2_before
     l0=$(count_listener "$SELECTOR")
     c0=$(count_listener "$CTRLSRC")
-    e3_before=$(count_e3)
-    e2_before=$(count_pcap e2 "$SELECTOR")
+    require_capture_count e3 "$SELECTOR"
+    e3_before=$CAPTURE_COUNT
+    require_capture_count e2 "$SELECTOR"
+    e2_before=$CAPTURE_COUNT
     phase c "$MATCH_N" "$CONTROL_N"
     C_MATCH=$(( $(count_listener "$SELECTOR") - l0 ))
     C_CONTROL=$(( $(count_listener "$CTRLSRC") - c0 ))
     local e3_delta e2_delta
-    e3_delta=$(( $(count_e3) - e3_before ))
-    e2_delta=$(( $(count_pcap e2 "$SELECTOR") - e2_before ))
+    require_capture_count e3 "$SELECTOR"
+    e3_delta=$((CAPTURE_COUNT - e3_before))
+    require_capture_count e2 "$SELECTOR"
+    e2_delta=$((CAPTURE_COUNT - e2_before))
     say "C matching-delivered=$C_MATCH control=$C_CONTROL provider=$e3_delta at-dest=$e2_delta"
     [ "$C_MATCH" -eq 0 ] || fail device_mutation "matching traffic was delivered after the provider route withdrawal"
     [ "$e2_delta" -eq 0 ] || fail device_mutation "matching traffic fell through to the main-table path ($e2_delta)"
@@ -1074,12 +1113,14 @@ stage_d() {
     local l0 c0 e2_before
     l0=$(count_listener "$SELECTOR")
     c0=$(count_listener "$CTRLSRC")
-    e2_before=$(count_pcap e2 "$SELECTOR")
+    require_capture_count e2 "$SELECTOR"
+    e2_before=$CAPTURE_COUNT
     phase d "$MATCH_N" "$CONTROL_N"
     D_MATCH=$(( $(count_listener "$SELECTOR") - l0 ))
     D_CONTROL=$(( $(count_listener "$CTRLSRC") - c0 ))
     local e2_delta
-    e2_delta=$(( $(count_pcap e2 "$SELECTOR") - e2_before ))
+    require_capture_count e2 "$SELECTOR"
+    e2_delta=$((CAPTURE_COUNT - e2_before))
     say "D matching-delivered=$D_MATCH control=$D_CONTROL at-dest=$e2_delta"
     [ "$D_MATCH" -eq 0 ] || fail device_mutation "matching traffic was delivered with an empty provider table"
     [ "$e2_delta" -eq 0 ] ||
@@ -1108,12 +1149,14 @@ stage_e() {
     local l0 c0 e3_before
     l0=$(count_listener "$SELECTOR")
     c0=$(count_listener "$CTRLSRC")
-    e3_before=$(count_e3)
+    require_capture_count e3 "$SELECTOR"
+    e3_before=$CAPTURE_COUNT
     phase e "$MATCH_N" "$CONTROL_N"
     E_MATCH=$(( $(count_listener "$SELECTOR") - l0 ))
     E_CONTROL=$(( $(count_listener "$CTRLSRC") - c0 ))
     local e3_delta
-    e3_delta=$(( $(count_e3) - e3_before ))
+    require_capture_count e3 "$SELECTOR"
+    e3_delta=$((CAPTURE_COUNT - e3_before))
     say "E provider=$e3_delta delivered-at-dest=$E_MATCH control=$E_CONTROL"
     [ "$e3_delta" -ge "$MATCH_N" ] ||
         fail device_mutation "restored forwarding did not use the provider next hop ($e3_delta/$MATCH_N)"
@@ -1141,12 +1184,14 @@ stage_f() {
     local l0 c0 e2_before
     l0=$(count_listener "$SELECTOR")
     c0=$(count_listener "$CTRLSRC")
-    e2_before=$(count_pcap e2 "$SELECTOR")
+    require_capture_count e2 "$SELECTOR"
+    e2_before=$CAPTURE_COUNT
     phase f "$MATCH_N" "$CONTROL_N"
     F_MATCH=$(( $(count_listener "$SELECTOR") - l0 ))
     F_CONTROL=$(( $(count_listener "$CTRLSRC") - c0 ))
     local e2_delta
-    e2_delta=$(( $(count_pcap e2 "$SELECTOR") - e2_before ))
+    require_capture_count e2 "$SELECTOR"
+    e2_delta=$((CAPTURE_COUNT - e2_before))
     say "F matching=$F_MATCH control=$F_CONTROL at-dest=$e2_delta"
     [ "$F_MATCH" -eq "$MATCH_N" ] ||
         fail cleanup "original forwarding was not restored ($F_MATCH/$MATCH_N)"

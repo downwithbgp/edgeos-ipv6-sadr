@@ -13,6 +13,8 @@ what remains, so the next session continues rather than re-derives.
 | 26-scenario recovery matrix | **PASS** (26/26, clean sequential run) |
 | Controller-loss watchdog suite | **PASS** (3/3, integrated retry wrapper) |
 | Capture-evidence integrity (code) | failed/empty/unparseable/dead-capture reads fail as `dataplane_evidence`; per-phase sender observation added; drop counters recorded |
+| Capture-failure regression (run level) | **PASS**: injected during zero-delivery phase C, the corrected adapter rejects it (`dataplane_evidence`, stage_c) while the positive control was delivered; the pre-correction adapter reproduces the false PASS at stage_c |
+| Exclusive execution lock | implemented (`test/recovery/lock.sh`, `flock -n -o`), taken before any resource exists; 5/5 regression (conflict, release after success/failure/SIGKILL, ownership-scoped cleanup) |
 | Runtime-directory guard | exact identity in the adapter and `r2-cleanup.sh --runtime-dir`; five malformed paths rejected by regression |
 | Evidence document | retained A–F numbers; recoverable-boundary recovery separated from deliberate `RECOVERY_FAILED` |
 
@@ -21,10 +23,10 @@ Evidence: `$TMPDIR/vii03-matrix2.log`, `$TMPDIR/vii03-matrix.log`, `$TMPDIR/vii0
 
 ## Not done (required by the maintainer instruction)
 
-1. **Run-level capture-failure regression.** The unit guard and the code exist, but the required
-   scenario — make a capture read fail specifically during a zero-delivery phase and show the
-   previous false-PASS is prevented (ideally by also running the pre-correction adapter) — is not
-   implemented.
+1. **vii03** full re-run after the last adapter change: A–F, the 27-scenario matrix and the watchdog
+   suite. The fast gates pass (r2 57, recover 11, lock 5, manifest) and the capture scenario passes,
+   but the complete system re-run has not been done since `pcap_collect` replaced the nested
+   command substitutions.
 2. **vii04** targeted independent review of the changed recovery/evidence paths.
 3. **vii05** freeze, full manifest regeneration, push and actual green CI.
 4. **vii06** target read-only survey (§4). The target is reachable read-only and identified:

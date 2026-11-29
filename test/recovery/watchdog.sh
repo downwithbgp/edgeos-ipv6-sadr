@@ -22,6 +22,10 @@
 # qualification: the target runs systemd 232 with UBNT userspace, and that
 # difference is recorded in docs/phase-vi-h/offdevice-qualification.md.
 set -euo pipefail
+if [ "${SADR_QUAL_LOCKED:-0}" != 1 ]; then
+    export SADR_QUAL_LOCKED=1
+    exec "$(cd "$(dirname "$0")" && pwd)/lock.sh" bash "$0" "$@"
+fi
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
