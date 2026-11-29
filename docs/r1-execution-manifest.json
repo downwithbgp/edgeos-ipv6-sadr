@@ -6,7 +6,7 @@
     "qualification/adapters/r2-canary.sh": "9daba26aea637946c28e28b5920cff5a461c8aca7b9587ef7f8cb6f41fe3937f",
     "qualification/adapters/r2-cleanup.sh": "1fe49ceee5028f5ea59e329fb6370c0a425dd0cd3de776709cd636c2ed5e3bf4",
     "qualification/adapters/r2-install.sh": "841a1c9f364ac3d4d1a127333f11c883dabcf552e8a423033b1a76d9887e737a",
-    "qualification/adapters/r2-recover.sh": "e3e686aa134c2cdf9649788f6d2b1f77b3df6c2f3cba062945986904c5cf5d18",
+    "qualification/adapters/r2-recover.sh": "cfedbc486e30bb8254c56774244ce5b98a2e505ae7c3e9abfcfe82db54b01bfe",
     "qualification/adapters/r2-verify-clean.sh": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
     "qualification/authorization.py": "23d398974ad222ca43d01370e9fd7c2066e1d3b79cb26a1fb442345604ba55ba",
     "qualification/execution_manifest.py": "c697c5c7dcd43855ca64ae045b3b37b48a986967f75f1abbd94568f357d9c5e9",
@@ -18,7 +18,7 @@
     "qualification/report.py": "a6b8be4f9cf612e913d0931a4748e35487cdc456df22758805f90543ba68618f",
     "qualification/run.sh": "c027fa04ec9195f430729bd50b40d41ce71a7a909bfb1e591fe581a4aa1d5a11"
   },
-  "generated_utc": "2026-11-29T16:38:03Z",
-  "manifest_sha256": "e294890cb7cd26a64b9692a5b1cfb2e991ae07720de198dfda69f27e6eee01ba",
+  "generated_utc": "2026-11-29T17:07:05Z",
+  "manifest_sha256": "48cfb0d726ec6658ec0f59dc6c740d2643fe8354f1fa4103de062cc5eaee7ec3",
   "schema": 1
 }

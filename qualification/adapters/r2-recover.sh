@@ -93,43 +93,84 @@ mono() {
 
 # bounded SECONDS COMMAND...: the portable form of `timeout`. Returns 124 when
 # the bound fires, like timeout(1), so classification is uniform.
+# kill_tree PID: terminate the pid and every descendant. A surviving descendant
+# could keep the cleanup lock or finish a delayed mutation, and neither process
+# groups nor sessions are reliable here (setsid(1) may fork, and POSIX sh has no
+# locals, so recursion would clobber its own variables). A worklist closure over
+# /proc needs neither.
+kill_tree() {
+    _kt_root=$1
+    [ -n "$_kt_root" ] || return 0
+    _kt_list=" $_kt_root "
+    while :; do
+        _kt_new=""
+        for _kt_dir in /proc/[0-9]*; do
+            _kt_p=${_kt_dir#/proc/}
+            case "$_kt_list" in *" $_kt_p "*) continue ;; esac
+            _kt_ppid=$(awk '{print $4}' "$_kt_dir/stat" 2>/dev/null)
+            case "$_kt_list" in *" $_kt_ppid "*) _kt_new="$_kt_new $_kt_p" ;; esac
+        done
+        [ -n "$_kt_new" ] || break
+        _kt_list="$_kt_list$_kt_new"
+    done
+    for _kt_p in $_kt_list; do
+        kill -KILL "$_kt_p" 2>/dev/null
+    done
+}
+
 bounded() {
     _b_seconds=$1
     shift
-    if command -v timeout >/dev/null 2>&1; then
+    # The EdgeOS target has no timeout(1) and no busybox applet, so the
+    # kill-based path below is the operative one there. The seam forces it so
+    # the fallback is covered by the same regressions as the timeout path.
+    if [ "${SADR_TEST_FORCE_FALLBACK:-0}" != 1 ] && command -v timeout >/dev/null 2>&1; then
         timeout "$_b_seconds" "$@"
         return $?
     fi
-    _b_group=0
+    # setsid(1) forks, so $! tracks setsid rather than the attempt. The attempt
+    # writes its own pid (its session and process-group id) to a pidfile, and
+    # setsid -w waits and propagates its exit status. Killing that group on
+    # timeout takes descendants with it, so a timed-out attempt cannot leave a
+    # child holding the cleanup lock or performing delayed work.
+    _b_pidfile="${TMPDIR:-/tmp}/.sadr-recover.$$"
+    rm -f "$_b_pidfile"
+    _b_child=""
     if command -v setsid >/dev/null 2>&1; then
-        setsid "$@" &
+        # shellcheck disable=SC2016 # the inner shell must expand $$ and $1
+        setsid -w sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' _ "$_b_pidfile" "$@" &
         _b_pid=$!
         _b_group=1
+        _i=0
+        while [ ! -s "$_b_pidfile" ] && [ "$_i" -lt 3 ]; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        [ -s "$_b_pidfile" ] && _b_child=$(cat "$_b_pidfile")
     else
         "$@" &
         _b_pid=$!
+        _b_group=0
     fi
     _b_waited=0
     while kill -0 "$_b_pid" 2>/dev/null; do
         if [ "$_b_waited" -ge "$_b_seconds" ]; then
-            if [ "$_b_group" -eq 1 ]; then
-                kill -TERM "-$_b_pid" 2>/dev/null
-            else
-                kill -TERM "$_b_pid" 2>/dev/null
-            fi
-            sleep 1
-            if [ "$_b_group" -eq 1 ]; then
-                kill -KILL "-$_b_pid" 2>/dev/null
-            else
-                kill -KILL "$_b_pid" 2>/dev/null
-            fi
+            # Collect and kill the live tree in one step: killing the root
+            # first would reparent its children to init and orphan them.
+            _b_root=${_b_child:-$_b_pid}
+            kill_tree "$_b_root"
+            [ "$_b_root" = "$_b_pid" ] || kill -KILL "$_b_pid" 2>/dev/null
             wait "$_b_pid" 2>/dev/null
+            rm -f "$_b_pidfile"
             return 124
         fi
         sleep 1
         _b_waited=$((_b_waited + 1))
     done
     wait "$_b_pid"
+    _b_rc=$?
+    rm -f "$_b_pidfile"
+    return "$_b_rc"
 }
 
 record() { # attempt started ended elapsed mono_start mono_end cleanup_rc verify_rc late verdict

@@ -240,6 +240,22 @@ elapsed=$SECONDS
 [ "$fail" -eq "$start" ] && ok "a hung recovery command is bounded and retried"
 
 start=$fail
+# ---- 9c. the no-timeout fallback is bounded and leaves nothing behind -------
+# The target has no timeout(1): this is the path that actually runs on EdgeOS.
+fresh_run
+rc=0
+SECONDS=0
+ATIMEOUT=2 VTIMEOUT=5 run_recover SADR_TEST_FORCE_FALLBACK=1 FAKE_FAIL_DEL_N=0 \
+    FAKE_HANG_DEL=unicast FAKE_HANG_SECONDS=30 || rc=$?
+elapsed=$SECONDS
+leftover=$(pgrep -fc "sleep 30" 2>/dev/null || true)
+[ "$rc" -eq 6 ] || bad "fallback exhaustion exited rc=$rc (want 6)"
+[ "$elapsed" -le 25 ] || bad "the fallback did not bound the attempt (${elapsed}s)"
+[ "${leftover:-0}" -eq 0 ] || bad "a descendant of the timed-out attempt survived"
+if flock -n "$RUNDIR/lock" -c true 2>/dev/null; then :; else bad "the recovery lock is still held after the fallback killed the attempt"; fi
+[ -d "$RUNDIR" ] || bad "assets were removed after fallback exhaustion"
+ok "the no-timeout fallback bounds the attempt, kills descendants and frees the lock"
+
 # ---- 9b. lock acquisition is bounded and preserved --------------------------
 fresh_run
 flock -x "$RUNDIR/lock" -c 'sleep 3' &
