@@ -276,7 +276,7 @@ run_adapter() { # out-dir [extra env ...]
         SADR_QUAL_CTRL_IF=vxlan-c SADR_QUAL_GW6=fd42:900::1 \
         SADR_QUAL_SSH_KEY="$TMP/id" SADR_QUAL_KNOWN_HOSTS="$TMP/known_hosts" \
         SADR_QUAL_TEST_ID=R2-provider-table \
-        SADR_QUAL_MAX_DURATION=120 SADR_QUAL_NOT_AFTER="$na" \
+        SADR_QUAL_MAX_DURATION="${SADR_TEST_MAXDUR:-120}" SADR_QUAL_NOT_AFTER="$na" \
         SADR_QUAL_APPROVED_SCOPE="fd42:901::a1 21030 21031 10001" \
         SADR_QUAL_RECOVERY="test-harness" \
         SADR_QUAL_ADAPTER_PATH="$ADAPTER" SADR_QUAL_ADAPTER_SHA256="$ADAPTER_SHA" \

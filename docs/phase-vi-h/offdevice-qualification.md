@@ -182,9 +182,89 @@ The matrix found no further implementation defect. The failures seen while build
 bugs (a `LoadState`/`ActiveState` parse order, a wrong expectation about the direct cleanup removing
 the runtime directory, and a recursion in the snapshot hook), each fixed before the run above.
 
-## 7. Open gates
+## 7. Controller-loss watchdog qualification (vih05)
 
-1. controller-loss watchdog qualification and watchdog failure semantics (vih05);
-2. independent recovery-focused review of the corrected implementation (vih06);
-3. frozen manifest, CI, unsigned R2 authorization candidate (vih07).
+`test/recovery/watchdog.sh` runs the watchdog path with the controller gone. Three scenarios, all
+passing; the watchdog is a real host systemd transient unit that `nsenter`s into the target namespace.
+`SADR_TEST_MAXDUR=100` keeps the wait bounded (70 s device deadline, ~67 s armed), without touching
+the "refuse to arm below 60 s" guard.
+
+### 7.1 W1 — the device timer alone recovers (controller SIGKILL)
+
+| Observation | Value |
+|---|---|
+| injection point | 2026-11-29T03:00:21Z: 4 owned objects present, timer `loaded/active`, runtime dir present |
+| controller | SIGKILL immediately after; no trap, no controller-side teardown |
+| device log first recovery line | `03:01:29Z` (`lookup: deleted exact rule pref=21030`) |
+| device log final line | `03:01:30Z` (`cleanup finished rc=0`) |
+| independent absence | `03:01:30Z`, 69 s after the kill and inside the 70 s device horizon |
+| kernel after | owned 0, protected rules 5, table 41913 routes 2 |
+| watchdog after | one-shot consumed: `not-found/inactive` |
+| runtime dir after | retained with `cleanup.log` (deliberate diagnostic evidence) |
+| delayed install | rc=4 — the closed marker rejects it |
+
+RI-7 timestamps from this run: mutation boundary `03:00:20Z`, watchdog armed `03:00:20Z`, recovery
+started `03:01:29Z`, recovery finished `03:01:30Z`, independently observed absence `03:01:30Z`.
+
+### 7.2 W2 — the watchdog runs and fails
+
+The recovery is made unable to delete the owned terminal rule, so the one-shot runs and fails:
+
+```
+03:01:33Z cleanup: final absence verification failed rc=1
+03:01:33Z cleanup finished rc=4
+unit result=exit-code, ExecMainStatus=4
+owned after: 1 (the terminal rule)   watchdog after: not-found/inactive
+```
+
+With the fault cleared, the same deployed cleanup then returns 0 and removes the state. So the
+recovery logic is sound and idempotent, but **nothing automatic is left to run it**: the one-shot is
+consumed and its unit is inactive. That is exactly the state the instruction warns about — a retained
+timer unit and a retained script do **not** establish an armed, effective recovery.
+
+### 7.3 Watchdog failure semantics
+
+| State | How it is established in evidence |
+|---|---|
+| armed, awaiting execution | timer unit `loaded/active`, runtime dir present, owned objects present |
+| executing recovery now | cleanup lock held and `cleanup.log` growing |
+| completed successfully | log ends `cleanup finished rc=0` with the absence line, owned state absent by independent read, timer inactive |
+| executed but failed | log ends `rc≠0`, owned state still present, unit `exit-code`, timer inactive (W2) |
+| no longer capable of executing | timer inactive/failed with no pending unit and owned state present: only an operator or a bounded retry can act (W2) |
+
+### 7.4 Bounded device-local retries — investigation
+
+A one-shot recovery that fails leaves owned state behind with no automatic mechanism (W2). A bounded
+retry is therefore **necessary** for the "recovery remains effective" property, and W3 shows it is
+**feasible** with every required property:
+
+| Requirement | How W3 satisfies it |
+|---|---|
+| independent of the controller | the retry loop runs from the device timer via `nsenter`; no SSH, no controller |
+| exact ownership boundaries | every attempt is the same deployed `r2-cleanup.sh`, exact tuples only |
+| idempotent | each attempt is the reviewed idempotent cleanup (attempt 2 after a partial attempt 1) |
+| rejects delayed mutations | attempt 1 writes the closed marker; later installs return 4 |
+| no uncontrolled loop | at most 3 attempts, 2 s apart, stop on success |
+| truthful deadline reporting | each attempt is timestamped in the device log |
+| diagnostic evidence | `cleanup.log` and `retry.log` are retained |
+
+Observed: `attempt 1 failed` (injected), `attempt 2 succeeded`, owned 0, protected state intact.
+
+This is a harness experiment, not a change to the frozen candidate: adopting it would alter the
+reviewed R2 binding, so it is recorded as a recommendation for the maintainer decision (see §9). It
+never retries the *experiment*; it only re-attempts safe removal of owned state.
+
+### 7.5 Platform limitation — explicit
+
+This is **generic-Linux watchdog evidence, not target qualification**: systemd 255 on kernel 6.8
+versus EdgeOS's systemd 232 with UBNT userspace, a host transient unit rather than the router's own
+unit management, and no `vyatta` layer. Phase VI-A verified only that the target's `systemd-run`
+exposes `--on-active`/`--timer-property` (read-only). Target watchdog behaviour, timer accuracy under
+the router's load and its interaction with `ribd`/`nsm` remain unverified and are not claimed.
+
+## 8. Open gates
+
+1. independent recovery-focused review of the corrected implementation (vih06);
+2. frozen manifest, CI, unsigned R2 authorization candidate (vih07).
+
 
