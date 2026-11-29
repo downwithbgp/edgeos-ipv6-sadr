@@ -72,17 +72,17 @@ setup() {
     ip netns exec "$CTRL_NS" ip link add veth-c type veth peer name veth-t
     ip netns exec "$CTRL_NS" ip link set veth-t netns "$TARGET_NS"
     ip netns exec "$CTRL_NS" ip link set veth-c up
-    ip netns exec "$CTRL_NS" ip -4 addr add 10.200.0.2/30 dev veth-c
+    ip netns exec "$CTRL_NS" ip -4 addr add 192.0.2.2/30 dev veth-c
     ip netns exec "$CTRL_NS" ip link set lo up
     ip netns exec "$TARGET_NS" ip link set veth-t up
-    ip netns exec "$TARGET_NS" ip -4 addr add 10.200.0.1/30 dev veth-t
+    ip netns exec "$TARGET_NS" ip -4 addr add 192.0.2.1/30 dev veth-t
     ip netns exec "$TARGET_NS" ip link set lo up
     ip netns exec "$TARGET_NS" sysctl -qw net.ipv6.conf.all.forwarding=1
-    ip netns exec "$TARGET_NS" ip link add vxlan-t type vxlan id 900 local 10.200.0.1 remote 10.200.0.2 dev veth-t dstport 4789
+    ip netns exec "$TARGET_NS" ip link add vxlan-t type vxlan id 900 local 192.0.2.1 remote 192.0.2.2 dev veth-t dstport 4789
     ip netns exec "$TARGET_NS" ip link set vxlan-t up
     ip netns exec "$TARGET_NS" ip -6 addr add fd42:900::1/64 dev vxlan-t nodad
     ip netns exec "$TARGET_NS" sysctl -qw net.ipv6.conf.vxlan-t.accept_ra=0
-    ip netns exec "$CTRL_NS" ip link add vxlan-c type vxlan id 900 local 10.200.0.2 remote 10.200.0.1 dev veth-c dstport 4789
+    ip netns exec "$CTRL_NS" ip link add vxlan-c type vxlan id 900 local 192.0.2.2 remote 192.0.2.1 dev veth-c dstport 4789
     ip netns exec "$CTRL_NS" ip link set vxlan-c up
     ip netns exec "$CTRL_NS" ip -6 addr add fd42:900::2/64 dev vxlan-c nodad
     # Protected foreign state, replayed from the recorded target shape: five
