@@ -181,7 +181,13 @@ delete_exact_rule() {
 # ---- routes -----------------------------------------------------------------
 # table_routes: the whole table, or return 5 when it cannot be read.
 table_routes() {
-    tr_out=$("$IP" -6 route show table "$TABLE" 2>>"$LOG") || return 5
+    tr_out=$("$IP" -6 route show table "$TABLE" 2>&1); tr_rc=$?
+    if [ "$tr_rc" -ne 0 ]; then
+        case "$tr_out" in
+            *"FIB table does not exist"*) tr_out="" ;;
+            *) log "route table: read failed (rc=$tr_rc): $tr_out"; return 5 ;;
+        esac
+    fi
     if printf '%s\n' "$tr_out" | awk '
         NF && $0 !~ /^([0-9a-fA-F:]+(\/[0-9]+)?|default|unreachable|blackhole|prohibit|throw|local|broadcast|multicast|anycast|nat|nexthop)([ \t]|$)/ { bad=1 }
         END { exit(bad ? 1 : 0) }'; then :; else
@@ -353,7 +359,7 @@ verify_owned_absence() {
     vo_protected=$(printf '%s\n' "$vo_rules" | grep -cE '^(1041[0-4]):' || true)
     [ "$vo_protected" -eq 5 ] || { log "verify: protected rules 10410-10414 not intact (count=$vo_protected)"; return 3; }
 
-    vo_table=$("$IP" -6 route show table "$TABLE" 2>>"$LOG") || { log "verify: table read failed"; return 5; }
+    vo_table=$(table_routes) || { log "verify: table read failed"; return 5; }
     if printf '%s\n' "$vo_table" | awk '
         NF && $0 !~ /^([0-9a-fA-F:]+(\/[0-9]+)?|default|unreachable|blackhole|prohibit|throw|local|broadcast|multicast|anycast|nat|nexthop)([ \t]|$)/ { bad=1 }
         END { exit(bad ? 1 : 0) }'; then :; else

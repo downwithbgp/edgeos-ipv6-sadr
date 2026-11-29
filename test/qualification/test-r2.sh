@@ -41,6 +41,9 @@ case "$*" in
   "-6 route show table "*)
     if [ "${FAKE_ROUTE_SHOW_MODE:-ok}" = "fail" ]; then exit 2; fi
     if [ "${FAKE_ROUTE_SHOW_MODE:-ok}" = "garbage" ]; then echo 'this is not a route'; exit 0; fi
+    if [ "${FAKE_ROUTE_SHOW_MODE:-ok}" = "missing" ]; then
+        echo 'Error: ipv6: FIB table does not exist.'; echo 'Dump terminated'; exit 2
+    fi
     render_routes
     ;;
   "-6 rule add from "*" unreachable pref "*)
@@ -428,6 +431,10 @@ if [ "$rc" -eq 5 ]; then ok "verification treats malformed rule output as untrus
 reset_state
 rc=0; FAKE_ROUTE_SHOW_MODE=fail run_verify || rc=$?
 if [ "$rc" -eq 5 ]; then ok "verification treats an unreadable route table as untrusted"; else bad "verification rc=$rc for an unreadable route table"; fi
+
+reset_state
+rc=0; FAKE_ROUTE_SHOW_MODE=missing run_verify || rc=$?
+if [ "$rc" -eq 0 ]; then ok "verification treats a missing FIB table as empty"; else bad "verification rc=$rc for a missing FIB table"; fi
 
 reset_state
 rc=0; FAKE_ROUTE_SHOW_MODE=garbage run_verify || rc=$?

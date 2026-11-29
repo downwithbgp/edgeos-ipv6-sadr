@@ -32,7 +32,13 @@ fi
 protected=$(printf '%s\n' "$rules" | grep -cE '^(1041[0-4]):' || true)
 [ "$protected" -eq 5 ] || { echo "verify: protected rules 10410-10414 changed" >&2; exit 3; }
 
-table=$(ip -6 route show table 10001) || { echo "verify: table 10001 read failed" >&2; exit 5; }
+table=$(ip -6 route show table 10001 2>&1); table_rc=$?
+if [ "$table_rc" -ne 0 ]; then
+    case "$table" in
+        *"FIB table does not exist"*) table="" ;;
+        *) echo "verify: table 10001 read failed" >&2; exit 5 ;;
+    esac
+fi
 printf '%s\n' "$table" | awk '
     NF && $0 !~ /^([0-9a-fA-F:]+(\/[0-9]+)?|default|unreachable|blackhole|prohibit|throw|local|broadcast|multicast|anycast|nat|nexthop)([ \t]|$)/ { bad=1 }
     END { exit(bad ? 1 : 0) }' || { echo "verify: malformed table output" >&2; exit 5; }

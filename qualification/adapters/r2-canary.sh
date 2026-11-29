@@ -632,7 +632,7 @@ TABLE_NOW=""
 ROUTEGET_NOW=""
 device_snapshot() {
     local out rules_rc table_rc
-    out=$(rssh_err "printf '##RULES\n'; ip -6 rule show; printf '##RULES_RC=%s\n' \"\$?\"; printf '##TABLE\n'; ip -6 route show table $TABLE; printf '##TABLE_RC=%s\n' \"\$?\"; printf '##GET\n'; ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF 2>&1; printf '##GET_RC=%s\n' \"\$?\"; printf '##END\n'") ||
+    out=$(rssh_err "printf '##RULES\n'; ip -6 rule show; printf '##RULES_RC=%s\n' \"\$?\"; printf '##TABLE\n'; t=\$(ip -6 route show table $TABLE 2>&1); trc=\$?; if [ \$trc -ne 0 ]; then case \"\$t\" in *'FIB table does not exist'*) trc=0; t=\"\" ;; esac; fi; printf '%s\n' \"\$t\"; printf '##TABLE_RC=%s\n' \"\$trc\"; printf '##GET\n'; ip -6 route get $DEST from $SELECTOR iif $PREFIX_IF 2>&1; printf '##GET_RC=%s\n' \"\$?\"; printf '##END\n'") ||
         return 1
     case "$out" in *"##END"*) ;; *) return 1 ;; esac
     rules_rc=$(printf '%s\n' "$out" | sed -n 's/^##RULES_RC=//p' | head -1)
@@ -695,7 +695,12 @@ stage1_preflight() {
     if printf '%s\n' "$addr_routes" | grep -Fq "$SELECTOR"; then
         fail target_preflight "selector already present in addresses/routes"
     fi
-    TABLE_BEFORE=$(rssh "ip -6 route show table $TABLE") || fail target_preflight "provider table read failed"
+    TABLE_BEFORE=$(rssh_err "ip -6 route show table $TABLE") || {
+        case "$TABLE_BEFORE" in
+            *"FIB table does not exist"*) TABLE_BEFORE="" ;;
+            *) fail target_preflight "provider table read failed" ;;
+        esac
+    }
     if [ -n "$TABLE_BEFORE" ]; then
         fail target_preflight "provider table $TABLE is not empty before the experiment"
     fi
