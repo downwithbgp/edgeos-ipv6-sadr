@@ -1,0 +1,472 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Phase VI-H failure-injection matrix over the disposable real-kernel
+# environment. Every scenario runs the real reviewed scripts, injects exactly
+# one failure at exactly one point, and then states the resulting kernel state
+# from plain `ip` reads in the target namespace — never from the adapter's own
+# verdict, and never from its exit status alone.
+#
+# Injection seams (see lib.sh):
+#   SADR_INJ_FAIL / SADR_INJ_FAIL_N      a matching device command fails
+#   SADR_INJ_FAIL2                       a second device command that must fail
+#   SADR_INJ_AFTER / SADR_INJ_AFTER_N    arm the next command after a match
+#   SADR_INJ_AFTER_ACTION                fail | dead | ipmode:<m> | breakcleanup
+#   SADR_TEST_IP_MODE=once:<mode>        a one-shot kernel-level failure
+#
+# Evidence: $SADR_RECOVERY_EVIDENCE/matrix/<scenario>/{record.json,adapter-result.json,logs}
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+
+env_prerequisites
+MATRIX="$EVID/matrix"
+SNAP_FILE="$TMP/inj/snapshot.txt"
+mkdir -p "$MATRIX"
+RECORDS="$MATRIX/records.jsonl"
+: >"$RECORDS"
+
+result_field() { # json key-path
+    python3 - "$1" "$2" <<'PY' 2>/dev/null || true
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+for part in sys.argv[2].split("."):
+    if not isinstance(d, dict):
+        d = None
+        break
+    d = d.get(part)
+print("" if d is None else d)
+PY
+}
+
+ks_field() { # json key
+    printf '%s' "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$2"
+}
+
+record() { # name expect injection rc before after verdict class failure t0 t1
+    local name=$1 expect=$2 injection=$3 rc=$4 before=$5 after=$6 verdict=$7 class=$8 failure=$9
+    local t0=${10} t1=${11} dir="$MATRIX/$name"
+    python3 - "$dir/record.json" "$RECORDS" "$name" "$expect" "$injection" "$rc" "$before" "$after" \
+        "$verdict" "$class" "$failure" "$t0" "$t1" "${SNAP_FILE:-/dev/null}" <<'PY'
+import json, os, sys
+(dst, recs, name, expect, inj, rc, before, after, verdict, cls, failure, t0, t1, snap) = sys.argv[1:]
+at_injection = ""
+if os.path.exists(snap):
+    at_injection = open(snap, encoding="utf-8").read()
+d = {
+    "scenario": name,
+    "injection": inj,
+    "expected": expect,
+    "adapter_exit": int(rc),
+    "kernel_before_recovery": json.loads(before),
+    "kernel_at_injection": at_injection,
+    "kernel_after_recovery": json.loads(after),
+    "adapter_recovery_verdict": verdict,
+    "adapter_failure_class": cls,
+    "adapter_failure": failure,
+    "started_epoch": int(t0),
+    "finished_epoch": int(t1),
+    "duration_seconds": int(t1) - int(t0),
+}
+open(dst, "w", encoding="utf-8").write(json.dumps(d, indent=1) + "\n")
+open(recs, "a", encoding="utf-8").write(json.dumps(d) + "\n")
+PY
+}
+
+timer_armed_state() { case "$KS_TIMER" in */active) return 0 ;; *) return 1 ;; esac; }
+
+assert_protected() { # independent protected-state invariant
+    local ok=1
+    [ "$KS_FOREIGN_RULES" -eq 5 ] || { echo "  protected rules 10410-10414 = $KS_FOREIGN_RULES (want 5)"; ok=0; }
+    [ "$KS_41913" -eq 2 ] || { echo "  table 41913 routes = $KS_41913 (want 2)"; ok=0; }
+    [ "$ok" -eq 1 ]
+}
+
+expect_clean() { # adapter succeeded; nothing owned left
+    local rc=$1 ok=1
+    [ "$rc" -eq 0 ] || { echo "  adapter exit=$rc (want 0)"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    [ "$KS_RUNDIR" -eq 0 ] || { echo "  runtime directories remain: $KS_RUNDIR"; ok=0; }
+    timer_armed_state && { echo "  watchdog still armed: $KS_TIMER"; ok=0; }
+    [ "$VERDICT" = "PASS" ] || { echo "  recovery verdict=${VERDICT:-<none>} (want PASS)"; ok=0; }
+    [ "$ok" -eq 1 ]
+}
+
+expect_recovered() { # experiment failed; recovery verified; nothing owned left
+    local rc=$1 ok=1
+    [ "$rc" -ne 0 ] || { echo "  adapter exit=0 although a failure was injected"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    [ "$KS_RUNDIR" -eq 0 ] || { echo "  runtime directories remain: $KS_RUNDIR"; ok=0; }
+    timer_armed_state && { echo "  watchdog still armed: $KS_TIMER"; ok=0; }
+    [ "$VERDICT" = "PASS" ] || { echo "  recovery verdict=${VERDICT:-<none>} (want PASS)"; ok=0; }
+    [ "$ok" -eq 1 ]
+}
+
+expect_recovery_failed() { # explicit RECOVERY_FAILED, owned state + recovery infrastructure retained
+    local ok=1
+    [ "$VERDICT" = "PASS" ] && { echo "  recovery reported PASS although it could not verify"; ok=0; }
+    [ -n "$FAILURE" ] || { echo "  no recovery failure recorded"; ok=0; }
+    [ "$KS_OWNED" -gt 0 ] || { echo "  expected owned state to remain; none present"; ok=0; }
+    timer_armed_state || { echo "  watchdog not armed ($KS_TIMER) while owned state remains"; ok=0; }
+    [ "$KS_RUNDIR" -ge 1 ] || { echo "  runtime directory removed although recovery failed"; ok=0; }
+    [ "$ok" -eq 1 ]
+}
+
+expect_teardown_failed() { # routing state verified absent, but teardown could not finish
+    local ok=1
+    [ "$VERDICT" = "PASS" ] && { echo "  recovery reported PASS although teardown failed"; ok=0; }
+    [ -n "$FAILURE" ] || { echo "  no recovery failure recorded"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    [ "$KS_RUNDIR" -ge 1 ] || { echo "  runtime directory was removed"; ok=0; }
+    [ "$ok" -eq 1 ]
+}
+
+run_adapter_scenario() { # NAME EXPECT INJECTION-DESCRIPTION [env ...]
+    local name=$1 expect=$2 injection=$3; shift 3
+    local dir="$MATRIX/$name" before after rc=0 t0 t1
+    reset_injection
+    mkdir -p "$dir"
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    set +e
+    run_adapter "$dir" "$@" >"$dir/console.log" 2>&1
+    rc=$?
+    set -e
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    local res="$dir/adapter-result.json"
+    VERDICT=""; FAILURE=""; CLASS=""
+    if [ -f "$res" ]; then
+        VERDICT=$(result_field "$res" cleanup.recovery.verdict)
+        FAILURE=$(result_field "$res" cleanup.recovery.failure)
+        [ -n "$FAILURE" ] || FAILURE=$(result_field "$res" failure.message)
+        CLASS=$(result_field "$res" failure.class)
+    fi
+    echo "--- $name"
+    echo "  injection: $injection"
+    echo "  before: $before"
+    echo "  after:  $after"
+    echo "  adapter rc=$rc verdict=${VERDICT:-<none>} class=${CLASS:-<none>} duration=$((t1 - t0))s"
+    local ok=1
+    assert_protected || ok=0
+    case "$expect" in
+        clean) expect_clean "$rc" || ok=0 ;;
+        recovered) expect_recovered "$rc" || ok=0 ;;
+        failed) expect_recovery_failed || ok=0 ;;
+        teardown_failed) expect_teardown_failed || ok=0 ;;
+    esac
+    record "$name" "$expect" "$injection" "$rc" "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass "$name"; else fail "$name"; fi
+    reset_injection
+}
+
+# ---- adversarial scenarios that do not use the adapter ----------------------
+
+scenario_sigpipe() {
+    local dir="$MATRIX/sigpipe" before after t0 t1 rc=0
+    reset_injection; mkdir -p "$dir"
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    set +e
+    set -o pipefail
+    run_adapter "$dir" 2>"$dir/console.err" | head -1 >"$dir/console.firstline"
+    rc=${PIPESTATUS[0]}
+    set +o pipefail
+    set -e
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    VERDICT=$(result_field "$dir/adapter-result.json" cleanup.recovery.verdict)
+    FAILURE=$(result_field "$dir/adapter-result.json" failure.message)
+    CLASS=$(result_field "$dir/adapter-result.json" failure.class)
+    echo "--- sigpipe (controller stdout closed after one line)"
+    echo "  before: $before"; echo "  after:  $after"
+    echo "  adapter rc=$rc verdict=${VERDICT:-<none>}"
+    local ok=1
+    assert_protected || ok=0
+    expect_clean "$rc" || ok=0
+    record sigpipe clean "controller stdout closed after one line (SIGPIPE)" "$rc" \
+        "$before" "$after" "$VERDICT" "$CLASS" "$FAILURE" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass sigpipe; else fail sigpipe; fi
+    reset_injection
+}
+
+scenario_controller_kill() {
+    # SIGKILL: no trap, no controller-side recovery at all. Owned state, the
+    # armed watchdog and the runtime directory must survive; the timer itself is
+    # qualified by vih05.
+    local dir="$MATRIX/controller_kill" before after t0 t1
+    reset_injection; mkdir -p "$dir"
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    run_adapter "$dir" >"$dir/console.log" 2>&1 &
+    local job=$! seen=0
+    # shellcheck disable=SC2034 # the loop counter is only a retry bound
+    for _i in $(seq 1 300); do
+        if ip netns exec "$TARGET_NS" ip -6 rule show | grep -q '^21030:'; then seen=1; break; fi
+        sleep 0.1
+    done
+    pkill -9 -f "r2-canary.sh --execute --out $dir" 2>/dev/null || true
+    wait "$job" 2>/dev/null || true
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    echo "--- controller_kill (SIGKILL once the lookup rule appeared: seen=$seen)"
+    echo "  before: $before"; echo "  after:  $after"
+    local ok=1
+    assert_protected || ok=0
+    [ "$seen" -eq 1 ] || { echo "  the lookup rule was never observed; injection point missed"; ok=0; }
+    [ "$KS_OWNED" -gt 0 ] || { echo "  expected owned state to survive a SIGKILL"; ok=0; }
+    timer_armed_state || { echo "  watchdog not armed after SIGKILL ($KS_TIMER)"; ok=0; }
+    [ "$KS_RUNDIR" -ge 1 ] || { echo "  runtime directory gone after SIGKILL"; ok=0; }
+    record controller_kill retained "SIGKILL to the controller after install lookup" 137 \
+        "$before" "$after" "" "" "controller killed; no verdict possible" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass controller_kill; else fail controller_kill; fi
+    reset_injection
+}
+
+scenario_partial_cleanup() {
+    # A previous run withdrew only the unicast route. The real cleanup must
+    # complete the remaining steps idempotently and verify absence.
+    local dir="$MATRIX/partial_cleanup" before after t0 t1 rc=0
+    reset_injection; mkdir -p "$dir"
+    local deadline=$(( $(date -u +%s) + 120 ))
+    install_owned "$deadline" || { fail partial_cleanup; return; }
+    run_cleanup_step unicast >>"$dir/step.log" 2>&1 || true
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    set +e
+    run_cleanup >>"$dir/cleanup.log" 2>&1
+    rc=$?
+    set -e
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    echo "--- partial_cleanup (unicast already withdrawn, then the real cleanup) rc=$rc"
+    echo "  before: $before"; echo "  after:  $after"
+    local ok=1
+    assert_protected || ok=0
+    [ "$(ks_field "$before" proto194)" -lt 2 ] || { echo "  the pre-state was not actually partial"; ok=0; }
+    [ "$rc" -eq 0 ] || { echo "  cleanup exit=$rc (want 0)"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    record partial_cleanup recovered "unicast withdrawn out of band before the real cleanup" "$rc" \
+        "$before" "$after" "" "" "" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass partial_cleanup; else fail partial_cleanup; fi
+    reset_injection
+}
+
+scenario_concurrent_cleanup() {
+    # The device watchdog fires while the controller also runs the cleanup: the
+    # shared lock must serialize them and both must leave a verified-absent state.
+    local dir="$MATRIX/concurrent_cleanup" before after t0 t1 rc=0
+    reset_injection; mkdir -p "$dir"
+    local deadline=$(( $(date -u +%s) + 120 ))
+    install_owned "$deadline" || { fail concurrent_cleanup; return; }
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    local cmd="sh '$RD/r2-cleanup.sh' fd42:901::a1 21030 21031 10001 fd42:900::a2 fd42:900::a4 vxlan-t '$RD/cleanup.log' '$RD'"
+    systemd-run --unit=sadr-r2-conc --on-active=1 --timer-property=AccuracySec=1s \
+        "$TMP/timer-wrap.sh" "$cmd" >"$dir/timer.log" 2>&1 ||
+        { fail concurrent_cleanup; return; }
+    set +e
+    run_cleanup >>"$dir/controller.log" 2>&1
+    rc=$?
+    set -e
+    sleep 4
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    local result
+    result=$(systemctl show sadr-r2-conc.service -p Result 2>/dev/null | cut -d= -f2)
+    systemctl stop sadr-r2-conc.timer sadr-r2-conc.service 2>/dev/null || true
+    systemctl reset-failed sadr-r2-conc.timer sadr-r2-conc.service 2>/dev/null || true
+    echo "--- concurrent_cleanup controller rc=$rc timer result=${result:-<none>}"
+    echo "  before: $before"; echo "  after:  $after"
+    local ok=1
+    assert_protected || ok=0
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    # The runtime directory is removed by the adapter's disarm path, which this
+    # direct-cleanup scenario does not run; only the routing state is asserted.
+    record concurrent_cleanup recovered "device watchdog and controller cleanup run concurrently" "$rc" \
+        "$before" "$after" "" "" "timer result=${result:-none}" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass concurrent_cleanup; else fail concurrent_cleanup; fi
+    reset_injection
+}
+
+scenario_foreign_objects() {
+    # A foreign rule at the owned priority must be refused and preserved; the
+    # cleanup must not guess and must not report success.
+    local dir="$MATRIX/foreign_objects" before after t0 t1 rc=0
+    reset_injection; mkdir -p "$dir"
+    local deadline=$(( $(date -u +%s) + 120 ))
+    install_owned "$deadline" || { fail foreign_objects; return; }
+    ip netns exec "$TARGET_NS" ip -6 rule add from fd42:befa::1 unreachable pref 21030
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    set +e
+    run_cleanup >>"$dir/cleanup.log" 2>&1
+    rc=$?
+    set -e
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    local foreign_now
+    foreign_now=$(ip netns exec "$TARGET_NS" ip -6 rule show | grep -c 'fd42:befa::1' || true)
+    echo "--- foreign_objects (foreign rule at pref 21030) cleanup rc=$rc preserved=$foreign_now"
+    echo "  before: $before"; echo "  after:  $after"
+    local ok=1
+    assert_protected || ok=0
+    [ "$rc" -eq 3 ] || { echo "  cleanup exit=$rc (want 3: foreign refused)"; ok=0; }
+    [ "$foreign_now" -eq 1 ] || { echo "  the foreign rule was not preserved"; ok=0; }
+    [ "$KS_TERMINAL" -eq 1 ] || { echo "  the terminal guard was removed while a lookup remained"; ok=0; }
+    record foreign_objects failed "foreign rule installed at owned priority 21030" "$rc" \
+        "$before" "$after" "" "" "cleanup refused (3) and preserved the foreign rule" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass foreign_objects; else fail foreign_objects; fi
+    ip netns exec "$TARGET_NS" ip -6 rule del from fd42:befa::1 unreachable pref 21030 2>/dev/null || true
+    reset_injection
+}
+
+scenario_deadline_and_closed() {
+    # An expired device deadline must refuse a mutation, and the closed window
+    # must refuse a delayed install, without touching the kernel.
+    local dir="$MATRIX/deadline_and_closed" before after t0 t1
+    reset_injection; mkdir -p "$dir"
+    kernel_state; before=$(kernel_state_json)
+    t0=$(date -u +%s)
+    local rd_expired past
+    rd_expired="/run/sadr-r2-$(date -u +%s)-$$"
+    past=$(( $(date -u +%s) - 5 ))
+    ip netns exec "$TARGET_NS" install -d -m 0700 -o root -g root "$rd_expired"
+    ip netns exec "$TARGET_NS" install -m 0755 -o root -g root "$INSTALL" "$rd_expired/r2-install.sh"
+    ip netns exec "$TARGET_NS" install -m 0755 -o root -g root "$CLEANUP" "$rd_expired/r2-cleanup.sh"
+    local rc_deadline=0 rc_closed=0
+    set +e
+    ip netns exec "$TARGET_NS" sh "$rd_expired/r2-install.sh" terminal fd42:901::a1 21030 21031 10001 \
+        fd42:900::a2 fd42:900::a4 vxlan-t "$past" "$rd_expired" >>"$dir/install.log" 2>&1
+    rc_deadline=$?
+    set -e
+    kernel_state
+    local owned_after_deadline=$KS_OWNED
+    # A second runtime directory: install all four, let the cleanup close the
+    # window, then attempt a delayed install in the same directory.
+    local deadline=$(( $(date -u +%s) + 120 ))
+    install_owned "$deadline" || { fail deadline_and_closed; return; }
+    run_cleanup >>"$dir/cleanup.log" 2>&1 || true
+    set +e
+    ip netns exec "$TARGET_NS" sh "$RD/r2-install.sh" terminal fd42:901::a1 21030 21031 10001 \
+        fd42:900::a2 fd42:900::a4 vxlan-t "$deadline" "$RD" >>"$dir/install.log" 2>&1
+    rc_closed=$?
+    set -e
+    t1=$(date -u +%s)
+    kernel_state; after=$(kernel_state_json)
+    echo "--- deadline_and_closed: expired-deadline install rc=$rc_deadline (want 5), post-cleanup install rc=$rc_closed (want 4)"
+    echo "  before: $before"; echo "  after:  $after (owned after the expired attempt: $owned_after_deadline)"
+    local ok=1
+    assert_protected || ok=0
+    [ "$rc_deadline" -eq 5 ] || { echo "  expired-deadline install rc=$rc_deadline (want 5)"; ok=0; }
+    [ "$owned_after_deadline" -eq 0 ] || { echo "  a mutation happened after the device deadline"; ok=0; }
+    [ "$rc_closed" -eq 4 ] || { echo "  post-cleanup install rc=$rc_closed (want 4: window closed)"; ok=0; }
+    [ "$KS_OWNED" -eq 0 ] || { echo "  owned objects remain: $KS_OWNED"; ok=0; }
+    record deadline_and_closed clean \
+        "expired device deadline, then a delayed install after the cleanup closed the window" \
+        "$rc_deadline" "$before" "$after" "" "" "closed-window install rc=$rc_closed" "$t0" "$t1"
+    if [ "$ok" -eq 1 ]; then pass deadline_and_closed; else fail deadline_and_closed; fi
+    reset_injection
+}
+
+# ---- main -------------------------------------------------------------------
+# Mutation boundaries first (the deployed state grows), then the adversarial set.
+
+setup
+
+run_adapter_scenario after_runtime_deploy recovered \
+    "device command fails right after the runtime directory is deployed" \
+    SADR_INJ_AFTER=sha256sum SADR_INJ_AFTER_N=2
+
+run_adapter_scenario after_watchdog_activation recovered \
+    "device command fails right after the watchdog unit is active" \
+    SADR_INJ_AFTER=AccuracyUSec
+
+run_adapter_scenario after_terminal_install recovered \
+    "device command fails after install terminal" \
+    SADR_INJ_AFTER="r2-install.sh' 'terminal'"
+
+run_adapter_scenario after_guard_install recovered \
+    "device command fails after install guard (the unreachable default)" \
+    SADR_INJ_AFTER="r2-install.sh' 'guard'"
+
+run_adapter_scenario after_unicast_install recovered \
+    "device command fails after install unicast" \
+    SADR_INJ_AFTER="r2-install.sh' 'unicast'"
+
+run_adapter_scenario after_lookup_install recovered \
+    "device command fails after install lookup (all four owned objects present)" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'"
+
+run_adapter_scenario during_route_withdrawal recovered \
+    "the kernel refuses the unicast route withdrawal in stage C (one shot)" \
+    SADR_TEST_IP_MODE=once:fail_del_unicast
+
+run_adapter_scenario during_guard_withdrawal recovered \
+    "the kernel refuses the table-guard withdrawal in stage D (one shot)" \
+    SADR_TEST_IP_MODE=once:fail_del
+
+run_adapter_scenario during_provider_restoration recovered \
+    "the provider restoration in stage E fails after the guard is reinstalled" \
+    SADR_INJ_AFTER="r2-install.sh' 'guard'" SADR_INJ_AFTER_N=2
+
+run_adapter_scenario during_final_removal failed \
+    "the owned terminal rule cannot be deleted during the stage F cleanup" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=ipmode:fail_del_terminal
+
+run_adapter_scenario during_runtime_teardown teardown_failed \
+    "runtime-directory removal fails after the routing state was verified absent" \
+    SADR_INJ_FAIL="--runtime-dir" SADR_INJ_FAIL2="stat -c '%u %a'"
+
+run_adapter_scenario failed_rpdb_inspection failed \
+    "RPDB inspection fails during recovery" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=ipmode:fail_rule_read
+
+run_adapter_scenario malformed_rpdb_inspection failed \
+    "RPDB inspection returns malformed output during recovery" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=ipmode:garbage_rule_read
+
+run_adapter_scenario empty_rpdb_inspection failed \
+    "RPDB inspection returns empty output during recovery" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=ipmode:empty_rule_read
+
+run_adapter_scenario failed_route_inspection failed \
+    "provider-table inspection fails during recovery" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=ipmode:fail_route_read
+
+run_adapter_scenario recovery_command_failure failed \
+    "the deployed cleanup script itself fails during recovery" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=breakcleanup
+
+run_adapter_scenario transport_loss failed \
+    "the SSH transport dies right after install lookup" \
+    SADR_INJ_AFTER="r2-install.sh' 'lookup'" SADR_INJ_AFTER_ACTION=dead
+
+run_adapter_scenario empty_recovery_vars clean \
+    "empty RECOVERY_STATE/RULE_ABSENT/DEVICE_CLEANED/TIMER_ARMED/RUNDIR exported into the adapter" \
+    RECOVERY_STATE= RULE_ABSENT= RULE_DELETED= DEVICE_CLEANED= TIMER_ARMED= RUNDIR=
+
+control_timeout() {
+    export SADR_TEST_WRAP="timeout -s TERM 9"
+    run_adapter_scenario controller_timeout recovered \
+        "SIGTERM to the controller 9 s into the run (mid-experiment)"
+    unset SADR_TEST_WRAP
+}
+control_timeout
+
+scenario_sigpipe
+scenario_controller_kill
+scenario_partial_cleanup
+scenario_concurrent_cleanup
+scenario_foreign_objects
+scenario_deadline_and_closed
+
+echo
+echo "injection matrix: scenarios=$(wc -l <"$RECORDS") failures=$FAILS"
+if [ "$FAILS" -eq 0 ]; then
+    echo "INJECTION MATRIX: PASS"
+    exit 0
+fi
+echo "INJECTION MATRIX: FAIL ($FAILS)" >&2
+exit 1

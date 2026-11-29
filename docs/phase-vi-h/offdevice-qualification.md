@@ -116,9 +116,75 @@ untrusted. Regression: `test/qualification/test-r2.sh` `FAKE_ROUTE_SHOW_MODE=mis
 
 The manifest was regenerated for the corrected adapter hashes.
 
-## 6. Open gates
+## 6. Failure-injection matrix (vih04)
 
-1. failure-injection matrix (vih04), independent kernel-state verification per injection;
-2. controller-loss watchdog qualification and watchdog failure semantics (vih05);
-3. independent recovery-focused review of the corrected implementation (vih06);
-4. frozen manifest, CI, unsigned R2 authorization candidate (vih07).
+`test/recovery/matrix.sh` runs 25 scenarios over the same disposable environment. Each injects exactly
+one failure at exactly one point, then states the result from plain `ip` reads in the target namespace
+(`kernel_before_recovery` / `kernel_after_recovery`) plus systemd state — never from the adapter's
+exit status or its self-reported verdict. Where the injection happens inside the transport, the shim
+takes an extra independent snapshot *at the injection point* (`kernel_at_injection`). For the direct
+scenarios (controller kill, partial/concurrent cleanup, foreign objects, deadline/closed window) the
+recorded `before` state is itself the state at injection.
+
+| Scenario | Injection point | exit | recovery | owned before→after | watchdog after | s |
+|---|---|---|---|---|---|---|
+| after_runtime_deploy | device command fails right after the runtime directory is deployed | 1 | PASS | 0→0 | inactive | 7 |
+| after_watchdog_activation | device command fails right after the timer unit is active | 1 | PASS | 0→0 | inactive | 7 |
+| after_terminal_install | device command fails after install terminal | 1 | PASS | 0→0 | inactive | 8 |
+| after_guard_install | device command fails after install guard | 1 | PASS | 0→0 | inactive | 8 |
+| after_unicast_install | device command fails after install unicast | 1 | PASS | 0→0 | inactive | 8 |
+| after_lookup_install | device command fails after install lookup (all four objects present) | 1 | PASS | 0→0 | inactive | 7 |
+| during_route_withdrawal | kernel refuses the unicast withdrawal in stage C (one shot) | 1 | PASS | 0→0 | inactive | 9 |
+| during_guard_withdrawal | kernel refuses the table-guard withdrawal in stage D (one shot) | 1 | PASS | 0→0 | inactive | 10 |
+| during_provider_restoration | stage E restoration fails after the guard is reinstalled | 1 | PASS | 0→0 | inactive | 12 |
+| during_final_removal | the owned terminal rule cannot be deleted in the stage F cleanup | 1 | RECOVERY_FAILED | 0→1 | **active** | 13 |
+| during_runtime_teardown | runtime-directory removal fails after verified absence | 1 | RECOVERY_FAILED | 0→0 | inactive | 15 |
+| failed_rpdb_inspection | RPDB inspection fails during recovery | 1 | RECOVERY_FAILED | 0→2 | **active** | 8 |
+| malformed_rpdb_inspection | RPDB inspection returns malformed output | 1 | RECOVERY_FAILED | 0→2 | **active** | 8 |
+| empty_rpdb_inspection | RPDB inspection returns empty output | 1 | RECOVERY_FAILED | 0→2 | **active** | 8 |
+| failed_route_inspection | provider-table inspection fails | 1 | RECOVERY_FAILED | 0→2 | **active** | 9 |
+| recovery_command_failure | the deployed cleanup script itself fails | 1 | RECOVERY_FAILED | 0→4 | **active** | 9 |
+| transport_loss | SSH transport dies right after install lookup | 1 | RECOVERY_FAILED | 0→4 | **active** | 7 |
+| empty_recovery_vars | empty `RECOVERY_STATE`/`RULE_ABSENT`/`DEVICE_CLEANED`/`TIMER_ARMED`/`RUNDIR` | 0 | PASS | 0→0 | inactive | 15 |
+| controller_timeout | SIGTERM to the controller 9 s in (mid-experiment) | 124 | PASS | 0→0 | inactive | 10 |
+| sigpipe | controller stdout closed after one line | 0 | PASS | 0→0 | inactive | 16 |
+| controller_kill | SIGKILL after install lookup, no trap runs | 137 | — | 0→4 | **active** | 7 |
+| partial_cleanup | unicast withdrawn out of band, then the real cleanup | 0 | — | 3→0 | inactive | 1 |
+| concurrent_cleanup | device watchdog and controller cleanup run together | 0 | — | 4→0 | inactive | 4 |
+| foreign_objects | foreign rule installed at owned priority 21030 | 3 | — | 5→3 | inactive | 1 |
+| deadline_and_closed | expired device deadline, then a delayed install after the window closed | 5/4 | — | 0→0 | inactive | 1 |
+
+What the matrix establishes:
+
+1. **Every mutation boundary recovers.** A failure at any point between deployment and the last
+   removal still ends with verified-absent owned state, an inactive watchdog and no runtime
+   directory. This includes the boundary the Phase VI-G run failed at (stage B) and every later one.
+2. **Recovery stays armed when it cannot be verified.** Whenever owned state survives or cannot be
+   read, the result is `RECOVERY_FAILED` with the watchdog **still active** and the runtime directory
+   **retained**: no false success, and the recovery infrastructure is not destroyed while it is still
+   needed (RI-1/RI-2/RI-6).
+3. **Foreign state is preserved.** The protected rules `10410–10414` and the two table `41913` routes
+   are intact in all 25 scenarios; a foreign rule planted at the owned priority is refused (exit 3)
+   and preserved, and the terminal guard is kept while a lookup remains (RI-5).
+4. **Delayed mutation is rejected.** An expired device deadline returns 5 without touching the
+   kernel; an install after the cleanup closed the window returns 4 (RI-4).
+5. **Empty recovery state cannot bypass recovery.** Exporting empty `RECOVERY_STATE`, `RULE_ABSENT`,
+   `DEVICE_CLEANED`, `TIMER_ARMED` and `RUNDIR` changes nothing: the full A–F run still passes.
+6. **Controller loss is not a recovery path.** After `SIGKILL` the owned state, an **active**
+   watchdog and the runtime directory all survive — the controller-side teardown never runs. Whether
+   that armed timer actually recovers is the separate vih05 gate, and it is not claimed here.
+
+Two honest limits: `during_runtime_teardown` shows a `RECOVERY_FAILED` whose *routing* state is
+already verified absent — the failure is the leftover runtime directory, reported truthfully rather
+than as success. And `controller_kill` yields no verdict at all, by construction.
+
+The matrix found no further implementation defect. The failures seen while building it were harness
+bugs (a `LoadState`/`ActiveState` parse order, a wrong expectation about the direct cleanup removing
+the runtime directory, and a recursion in the snapshot hook), each fixed before the run above.
+
+## 7. Open gates
+
+1. controller-loss watchdog qualification and watchdog failure semantics (vih05);
+2. independent recovery-focused review of the corrected implementation (vih06);
+3. frozen manifest, CI, unsigned R2 authorization candidate (vih07).
+
