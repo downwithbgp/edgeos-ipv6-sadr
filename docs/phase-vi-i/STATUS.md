@@ -35,12 +35,12 @@ Evidence: `$TMPDIR/vii03-matrix2.log`, `$TMPDIR/vii03-matrix.log`, `$TMPDIR/vii0
 
 ## Remaining after the 2026-11-30 update
 
-1. **vii05** freeze: regenerate the execution manifest, push and obtain actual green CI (in
-   progress).
-2. **vii08** target single-rule recovery canary: requires the explicit operator readiness
-   confirmation and a fresh short-lived authorization record bound to the frozen manifest. No
-   routing mutation has been performed.
-3. **vii09** post-canary timing reassessment, fresh unsigned R2 candidate and empirical report.
+1. **vii05** freeze: manifest `5d964209…`; commits `29cc7e3`, `31a2471`, `7dceb39`; CI green.
+2. **vii08** target single-rule canary: **staffed run PASS**; the first run is retained as
+   technically passing with a readiness deviation. No manual intervention was needed.
+3. **vii09** fresh unsigned R2 candidate and final report: prepared in
+   `docs/r2-authorization-vii-post-canary-candidate.json` and `docs/phase-vi-i/REPORT-final.md`.
+   R2 execution remains unauthorized; G1d and G2 remain release-blocking.
 
 ## Notes for the next session
 

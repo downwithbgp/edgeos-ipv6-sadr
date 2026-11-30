@@ -1,5 +1,10 @@
 # Phase VI-I — focused empirical report (§9)
 
+> **Post-report update (2026-11-30):** the single-rule canary was executed on the production ER-X;
+> the staffed re-run passed. See `REPORT-final.md` for the final evidence, the monotonic deadline
+> disposition and the fresh unsigned R2 candidate. The §7 "BLOCKED" status and §13 "monotonic
+> deadline enforcement ... not implemented" are historical.
+
 Outcomes are reported separately as **PASS**, **FAIL**, **RECOVERY_FAILED**, **BLOCKED** and
 **NOT RUN**. Nothing here is inferred from a passing test count.
 

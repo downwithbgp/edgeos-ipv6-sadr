@@ -1,9 +1,8 @@
 # Phase VI-I — single-rule recovery canary: readiness and procedure (§7)
 
-**Status: prepared, awaiting the maintainer's explicit readiness confirmation.** No routing
-mutation has been performed. The technical preconditions are verified; the missing input is the
-operator's confirmation that the independent session is staffed and that no edgeos-vxlan
-qualification will overlap.
+**Status: executed 2026-11-30.** The qualifying staffed run passed; the first run is retained as
+technically passing with a readiness deviation. See `REPORT-final.md` §7. No R2 authorization was
+activated.
 
 ## 1. Frozen binding
 
@@ -93,4 +92,4 @@ One explicit confirmation is required before the mutation:
 - the exact 120 s single-rule mutation and the manual recovery command are accepted;
 - the operator will not terminate unrelated processes or remove other projects' resources.
 
-Without that confirmation the canary does not proceed.
+Confirmation was given; the staffed re-run was executed. See `REPORT-final.md` §7 for the evidence.
