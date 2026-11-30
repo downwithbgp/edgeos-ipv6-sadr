@@ -23,14 +23,16 @@
 #     RUNDIR/recovery-attempts.log;
 #   * recovery assets (runtime directory, scripts, log, closed marker) are
 #     retained when every attempt fails;
-#   * DEADLINE_EPOCH is recorded, not enforced by abandonment: a late attempt
-#     is marked late=1 and still performs safe recovery, because deadline
-#     expiry is a qualification failure, not permission to leave routing state
-#     behind. The caller turns lateness into a failed qualification.
+#   * DEADLINE_EPOCH/DEADLINE_UPTIME are recorded, not enforced by abandonment:
+#     a late attempt is marked late=1 and still performs safe recovery, because
+#     deadline expiry is a qualification failure, not permission to leave
+#     routing state behind. Lateness uses the target monotonic clock when the
+#     caller supplies DEADLINE_UPTIME, so a wall-clock step cannot hide it; the
+#     UTC epoch remains the audit form and the fallback.
 #
 # usage: r2-recover.sh SELECTOR LOOKUP_PREF TERMINAL_PREF TABLE DEST VIA DEV \
 #            LOG RUNDIR [DEADLINE_EPOCH] [MAX_ATTEMPTS] [INTERVAL] \
-#            [ATTEMPT_TIMEOUT] [VERIFY_TIMEOUT]
+#            [ATTEMPT_TIMEOUT] [VERIFY_TIMEOUT] [DEADLINE_UPTIME] [BOUNDARY_UPTIME]
 # exit:  0 absence verified; 3 foreign/protected conflict (intervention);
 #        5 recovery assets unavailable; 6 all attempts failed (assets retained);
 #        2 usage error
@@ -50,6 +52,8 @@ MAX_ATTEMPTS=${11:-3}
 INTERVAL=${12:-2}
 ATTEMPT_TIMEOUT=${13:-20}
 VERIFY_TIMEOUT=${14:-10}
+DEADLINE_UPTIME=${15:-0}
+BOUNDARY_UPTIME=${16:-0}
 
 die() { # status message
     printf 'recover: %s\n' "$2" >&2
@@ -72,6 +76,10 @@ case "$RUNDIR" in *..*) die 2 "runtime directory contains '..'" ;; esac
 printf '%s' "$MAX_ATTEMPTS" | grep -Eq '^[1-9]$' || die 2 "MAX_ATTEMPTS must be 1-9"
 printf '%s' "$INTERVAL" | grep -Eq '^[0-9]{1,2}$' || die 2 "INTERVAL must be 0-99"
 printf '%s' "$DEADLINE_EPOCH" | grep -Eq '^[0-9]{1,12}$' || die 2 "DEADLINE_EPOCH must be a UTC epoch"
+printf '%s' "$DEADLINE_UPTIME" | grep -Eq '^[0-9]{1,12}$' || die 2 "DEADLINE_UPTIME must be a monotonic second count"
+printf '%s' "$BOUNDARY_UPTIME" | grep -Eq '^[0-9]{1,12}$' || die 2 "BOUNDARY_UPTIME must be a monotonic second count"
+[ "$DEADLINE_UPTIME" -gt 0 ] && [ "$BOUNDARY_UPTIME" -eq 0 ] &&
+    die 2 "BOUNDARY_UPTIME is required when DEADLINE_UPTIME is supplied"
 printf '%s' "$ATTEMPT_TIMEOUT" | grep -Eq '^[1-9][0-9]{0,2}$' || die 2 "ATTEMPT_TIMEOUT must be 1-999"
 printf '%s' "$VERIFY_TIMEOUT" | grep -Eq '^[0-9]{1,3}$' || die 2 "VERIFY_TIMEOUT must be 0-999"
 
@@ -81,13 +89,29 @@ ATTEMPTS_LOG="$RUNDIR/recovery-attempts.log"
 
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 epoch() { date -u +%s; }
-# Monotonic seconds where the kernel exposes them; falls back to epoch so the
-# record stays populated without ever failing an attempt.
+# Monotonic seconds where the target exposes them. Empty when unavailable; the
+# caller then falls back to UTC for lateness, so a missing clock never blocks
+# safe recovery. SADR_UPTIME_FILE is an off-device test seam.
 mono() {
-    if [ -r /proc/uptime ]; then
-        cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1
+    mono_file=${SADR_UPTIME_FILE:-/proc/uptime}
+    [ -r "$mono_file" ] || return 0
+    mono_value=$(cut -d' ' -f1 "$mono_file" 2>/dev/null | cut -d. -f1)
+    case "$mono_value" in ''|*[!0-9]*) return 0 ;; esac
+    printf '%s' "$mono_value"
+}
+# elapsed_seconds STARTED_MONO STARTED_EPOCH ENDED_MONO ENDED_EPOCH
+elapsed_seconds() {
+    es_started_mono=$1
+    es_started_epoch=$2
+    es_ended_mono=$3
+    es_ended_epoch=$4
+    if [ -n "$es_started_mono" ] && [ -n "$es_ended_mono" ] &&
+        [ "$es_ended_mono" -ge "$es_started_mono" ]; then
+        ELAPSED_SOURCE=monotonic
+        printf '%s' "$((es_ended_mono - es_started_mono))"
     else
-        epoch
+        ELAPSED_SOURCE=utc
+        printf '%s' "$((es_ended_epoch - es_started_epoch))"
     fi
 }
 
@@ -185,18 +209,40 @@ bounded() {
 }
 
 record() { # attempt started ended elapsed mono_start mono_end cleanup_rc verify_rc late verdict
-    printf '%s attempt=%s/%s started=%s ended=%s elapsed=%ss mono_start=%s mono_end=%s cleanup_rc=%s verify_rc=%s late=%s verdict=%s\n' \
-        "$(utc)" "$1" "$MAX_ATTEMPTS" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" >>"$ATTEMPTS_LOG"
+    printf '%s attempt=%s/%s started=%s ended=%s elapsed=%ss elapsed_source=%s mono_start=%s mono_end=%s cleanup_rc=%s verify_rc=%s late=%s verdict=%s\n' \
+        "$(utc)" "$1" "$MAX_ATTEMPTS" "$2" "$3" "$4" "$ELAPSED_SOURCE" "$5" "$6" "$7" "$8" "$9" "${10}" >>"$ATTEMPTS_LOG"
 }
 
+printf '%s recovery-start deadline_epoch=%s deadline_mono=%s boundary_mono=%s max_attempts=%s interval=%s attempt_timeout=%s verify_timeout=%s\n' \
+    "$(utc)" "$DEADLINE_EPOCH" "$DEADLINE_UPTIME" "$BOUNDARY_UPTIME" "$MAX_ATTEMPTS" "$INTERVAL" \
+    "$ATTEMPT_TIMEOUT" "$VERIFY_TIMEOUT" >>"$ATTEMPTS_LOG"
+
+ELAPSED_SOURCE=utc
+mono_fallback_warned=0
 attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     started=$(utc)
     started_epoch=$(epoch)
     started_mono=$(mono)
     late=0
-    if [ "$DEADLINE_EPOCH" -gt 0 ] && [ "$started_epoch" -gt "$DEADLINE_EPOCH" ]; then
+    if [ "$DEADLINE_UPTIME" -gt 0 ] && [ -n "$started_mono" ]; then
+        if [ "$BOUNDARY_UPTIME" -gt 0 ] && [ "$started_mono" -lt "$BOUNDARY_UPTIME" ]; then
+            # /proc/uptime resets across a reboot. A value below the boundary
+            # cannot be compared with the monotonic deadline; record lateness
+            # (fail closed) and still perform safe recovery.
+            late=1
+            printf '%s recover: monotonic clock below the boundary (reboot?); recording lateness\n' \
+                "$(utc)" >>"$ATTEMPTS_LOG"
+        elif [ "$started_mono" -ge "$DEADLINE_UPTIME" ]; then
+            late=1
+        fi
+    elif [ "$DEADLINE_EPOCH" -gt 0 ] && [ "$started_epoch" -ge "$DEADLINE_EPOCH" ]; then
         late=1
+    fi
+    if [ "$DEADLINE_UPTIME" -gt 0 ] && [ -z "$started_mono" ] && [ "$mono_fallback_warned" -eq 0 ]; then
+        printf '%s recover: monotonic clock unavailable; lateness falls back to UTC\n' \
+            "$(utc)" >>"$ATTEMPTS_LOG"
+        mono_fallback_warned=1
     fi
 
     bounded "$ATTEMPT_TIMEOUT" sh "$CLEANUP" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" \
@@ -207,7 +253,8 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     # be relaxed to make an attempt pass.
     if [ "$cleanup_rc" -eq 3 ]; then
         ended=$(utc); ended_epoch=$(epoch); ended_mono=$(mono)
-        record "$attempt" "$started" "$ended" "$((ended_epoch - started_epoch))" \
+        elapsed=$(elapsed_seconds "$started_mono" "$started_epoch" "$ended_mono" "$ended_epoch")
+        record "$attempt" "$started" "$ended" "$elapsed" \
             "$started_mono" "$ended_mono" "$cleanup_rc" "-" "$late" "intervention"
         printf 'recover: foreign or ambiguous object; intervention required\n' >&2
         exit 3
@@ -217,20 +264,21 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
         "$TABLE" "$DEST" "$VIA" "$DEV" "$LOG" "$RUNDIR"
     verify_rc=$?
     ended=$(utc); ended_epoch=$(epoch); ended_mono=$(mono)
+    elapsed=$(elapsed_seconds "$started_mono" "$started_epoch" "$ended_mono" "$ended_epoch")
 
     if [ "$verify_rc" -eq 0 ]; then
-        record "$attempt" "$started" "$ended" "$((ended_epoch - started_epoch))" \
+        record "$attempt" "$started" "$ended" "$elapsed" \
             "$started_mono" "$ended_mono" "$cleanup_rc" "$verify_rc" "$late" "success"
         printf 'recover: absence verified on attempt %s/%s\n' "$attempt" "$MAX_ATTEMPTS"
         exit 0
     fi
     if [ "$verify_rc" -eq 3 ]; then
-        record "$attempt" "$started" "$ended" "$((ended_epoch - started_epoch))" \
+        record "$attempt" "$started" "$ended" "$elapsed" \
             "$started_mono" "$ended_mono" "$cleanup_rc" "$verify_rc" "$late" "intervention"
         printf 'recover: verifier reports a foreign or protected change; intervention required\n' >&2
         exit 3
     fi
-    record "$attempt" "$started" "$ended" "$((ended_epoch - started_epoch))" \
+    record "$attempt" "$started" "$ended" "$elapsed" \
         "$started_mono" "$ended_mono" "$cleanup_rc" "$verify_rc" "$late" "retryable"
 
     attempt=$((attempt + 1))

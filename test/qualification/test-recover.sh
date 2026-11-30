@@ -109,9 +109,10 @@ fresh_run() { # -> sets RUNDIR
 run_recover() { # [ENV=V ...] -- args fixed
     env SADR_IP_BIN="$FAKE" SADR_RUN_ROOT="$RUNROOT" \
         FAKE_RULES="$FAKE_RULES" FAKE_ROUTES="$FAKE_ROUTES" FAKE_STATE="$FAKE_STATE" \
+        SADR_UPTIME_FILE="${SADR_UPTIME_FILE:-$TMP/uptime}" \
         "$@" sh "$RECOVER" "$SEL" "$LOOKUP" "$TERM" "$TABLE" "$DEST" "$VIA" "$DEV" \
         "$RUNDIR/cleanup.log" "$RUNDIR" "${DEADLINE_EPOCH:-0}" "${MAXA:-3}" "${INTERVAL:-0}" \
-        "${ATIMEOUT:-20}" "${VTIMEOUT:-10}"
+        "${ATIMEOUT:-20}" "${VTIMEOUT:-10}" "${DEADLINE_UPTIME:-0}" "${BOUNDARY_UPTIME:-0}"
 }
 
 attempts() { cat "$RUNDIR/recovery-attempts.log" 2>/dev/null || true; }
@@ -279,6 +280,56 @@ DEADLINE_EPOCH=$(( $(date -u +%s) - 30 )) rc=0 run_recover FAKE_FAIL_DEL_N=0 || 
 owned_absent || bad "late recovery left owned state (deadline expiry must not abandon it)"
 grep -q 'late=1' "$RUNDIR/recovery-attempts.log" || bad "the late attempt is not recorded"
 [ "$fail" -eq "$start" ] && ok "recovery continues after the deadline and records lateness"
+
+start=$fail
+# ---- 11. monotonic lateness survives a backward wall-clock step -------------
+# The UTC deadline is in the future, but the target monotonic deadline has
+# already passed. A backward clock step must not hide the lateness.
+fresh_run
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+BOUNDARY_UPTIME=500 DEADLINE_EPOCH=$(( $(date -u +%s) + 300 )) DEADLINE_UPTIME=900 rc=0 run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "monotonic-late recovery exited rc=$rc"
+owned_absent || bad "monotonic-late recovery left owned state"
+grep -q 'late=1' "$RUNDIR/recovery-attempts.log" || bad "a backward wall-clock step hid monotonic lateness"
+grep -q 'deadline_mono=900' "$RUNDIR/recovery-attempts.log" || bad "the monotonic deadline is not recorded"
+[ "$fail" -eq "$start" ] && ok "monotonic lateness survives a backward wall-clock step"
+
+start=$fail
+# ---- 12. a forward wall-clock step does not create false lateness -----------
+# The UTC deadline is in the past, but the target monotonic deadline is still
+# open. The monotonic clock is authoritative, so the attempt is on time.
+fresh_run
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+BOUNDARY_UPTIME=500 DEADLINE_EPOCH=$(( $(date -u +%s) - 30 )) DEADLINE_UPTIME=2000 rc=0 run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "monotonic-on-time recovery exited rc=$rc"
+owned_absent || bad "monotonic-on-time recovery left owned state"
+grep -q 'late=0' "$RUNDIR/recovery-attempts.log" || bad "a forward wall-clock step created false lateness"
+[ "$fail" -eq "$start" ] && ok "monotonic on-time survives a forward wall-clock step"
+
+start=$fail
+# ---- 13. a missing monotonic clock falls back to UTC, never blocks recovery --
+fresh_run
+BOUNDARY_UPTIME=500 DEADLINE_EPOCH=$(( $(date -u +%s) - 30 )) DEADLINE_UPTIME=2000 \
+    SADR_UPTIME_FILE="$TMP/no-such-uptime" rc=0 run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "UTC-fallback recovery exited rc=$rc"
+owned_absent || bad "UTC-fallback recovery left owned state"
+grep -q 'monotonic clock unavailable' "$RUNDIR/recovery-attempts.log" || bad "the UTC fallback is not recorded"
+grep -q 'late=1' "$RUNDIR/recovery-attempts.log" || bad "the UTC fallback did not detect the expired epoch"
+[ "$fail" -eq "$start" ] && ok "a missing monotonic clock falls back to UTC and still recovers"
+
+start=$fail
+# ---- 14. a monotonic reset (reboot) is never read as on-time ----------------
+# /proc/uptime is below the boundary base, so the run cannot be compared with
+# the deadline. The wrapper must fail closed (late=1) and still recover.
+fresh_run
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+BOUNDARY_UPTIME=5000 DEADLINE_UPTIME=5100 DEADLINE_EPOCH=$(( $(date -u +%s) + 300 )) \
+    rc=0 run_recover FAKE_FAIL_DEL_N=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "monotonic-reset recovery exited rc=$rc"
+owned_absent || bad "monotonic-reset recovery left owned state"
+grep -q 'late=1' "$RUNDIR/recovery-attempts.log" || bad "a monotonic reset was read as on-time"
+grep -q 'monotonic clock below the boundary' "$RUNDIR/recovery-attempts.log" || bad "the monotonic reset is not recorded"
+[ "$fail" -eq "$start" ] && ok "a monotonic reset is fail-closed and still recovers"
 
 echo "recover tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

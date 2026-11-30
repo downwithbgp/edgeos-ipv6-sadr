@@ -108,6 +108,16 @@ CTRLERR="$OUT/controller.err"
 : >"$CTRLERR"
 
 utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# Monotonic seconds on the controller. /proc/uptime is unaffected by a
+# wall-clock step; `date` is only a fallback for a non-Linux controller.
+mono_now() {
+    if [ -r /proc/uptime ]; then
+        cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1
+    else
+        date -u +%s
+    fi
+}
+MONO_START=$(mono_now)
 
 # valid_rundir PATH: the exact expected directory identity. Absolute, no "..",
 # directly under the approved runtime root, the reviewed name shape, and not a
@@ -132,9 +142,10 @@ trap '' PIPE
 # setup: the budget scales with ROUND TRIPS, not with the number of commands
 # inside one call. 1.4 s is used as the conservative per-round-trip figure.
 #
-# The post-boundary sequence makes 41 SSH round trips. Sixteen of them are
+# The post-boundary sequence makes 44 SSH round trips. Sixteen of them are
 # already inside the measured VI-D deploy (11 s) and teardown (8 s) times, so
-# only the remaining 25 are charged separately here.
+# only the remaining 28 are charged separately here. The three added reads are
+# the boundary, arming and post-recovery monotonic clock reads.
 #
 # Window relationship, resolved explicitly so the margin is neither doubled nor
 # omitted:
@@ -144,12 +155,12 @@ trap '' PIPE
 #                              post-timer controller reserve, not a margin
 #   RECOVERY_MARGIN    15 s  must fit INSIDE DEADLINE
 # The gate below therefore requires model + margin <= DEADLINE. The timer is
-# armed after deployment with the remaining time to DEADLINE_EPOCH (minus a
+# armed after deployment with the remaining time to DEADLINE_UPTIME (minus a
 # 2 s scheduling allowance), so recovery starts no later than DEADLINE after
 # the boundary even though the timer is armed later.
 ROUND_TRIP_SECONDS=${SADR_QUAL_ROUND_TRIP_SECONDS:-1.4}
 RECOVERY_MARGIN=${SADR_QUAL_RECOVERY_MARGIN:-15}
-BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-25}
+BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-28}
 DEPLOY_SECONDS=${SADR_QUAL_DEPLOY_SECONDS:-11}
 TEARDOWN_SECONDS=${SADR_QUAL_TEARDOWN_SECONDS:-8}
 LOCAL_SECONDS=${SADR_QUAL_LOCAL_SECONDS:-2}
@@ -245,10 +256,12 @@ E3_PCAP=""
 RUNDIR=""
 DEADLINE=0
 DEADLINE_EPOCH=0
+DEADLINE_UPTIME=0
 TIMER_ARMED=0
 BOUNDARY=0
 BOUNDARY_UTC=""
 BOUNDARY_EPOCH=0
+BOUNDARY_UPTIME=0
 DEVICE_CLEANED=0
 RECOVERY_STATE=idle
 DEADLINE_BREACH_SECONDS=0
@@ -340,9 +353,18 @@ stage_done() { # stage status detail
 deadline_check() {
     [ "$IN_EXIT" -eq 0 ] || return 0
     [ "$DEADLINE_TRIPPED" -eq 0 ] || return 0
-    [ "$SECONDS" -le "$CONTROLLER_DEADLINE" ] && return 0
+    local now_mono elapsed
+    now_mono=$(mono_now)
+    case "$now_mono" in
+        ''|*[!0-9]*) elapsed=$SECONDS ;;
+        *)
+            elapsed=$((now_mono - MONO_START))
+            [ "$elapsed" -ge 0 ] || elapsed=$SECONDS
+            ;;
+    esac
+    [ "$elapsed" -le "$CONTROLLER_DEADLINE" ] && return 0
     DEADLINE_TRIPPED=1
-    fail controller_deadline "controller execution deadline exceeded (${SECONDS}s > ${CONTROLLER_DEADLINE}s)"
+    fail controller_deadline "controller execution deadline exceeded (${elapsed}s > ${CONTROLLER_DEADLINE}s)"
 }
 
 diag() { # detail [command] [exit_status] [source]
@@ -415,6 +437,17 @@ rssh() { ssh "${SSH_OPTS[@]}" -i "$SSH_KEY" "$ROUTER" "$@" 2>>"$SSHLOG"; }
 rssh_err() { ssh "${SSH_OPTS[@]}" -i "$SSH_KEY" "$ROUTER" "$@" 2>&1; }
 rsudo() { rssh "sudo -n $*"; }
 rsudo_err() { rssh_err "sudo -n $*"; }
+
+# Monotonic seconds on the target. A failure is a hard failure for every
+# caller that is about to mutate: UTC-only enforcement is not accepted when the
+# target clock is available, because a wall-clock step could move the window.
+device_mono() {
+    local out
+    out=$(rssh "cut -d' ' -f1 /proc/uptime" 2>/dev/null) || return 1
+    out=$(printf '%s' "$out" | cut -d. -f1)
+    case "$out" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$out"
+}
 
 rule_body_at() { # pref
     local out
@@ -968,7 +1001,7 @@ transfer() { # local remote
 
 install_step() { # step
     local out
-    out=$(rsudo_err "sh '$RUNDIR/r2-install.sh' '$1' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$DEADLINE_EPOCH' '$RUNDIR'") ||
+    out=$(rsudo_err "sh '$RUNDIR/r2-install.sh' '$1' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$DEADLINE_EPOCH' '$RUNDIR' '$DEADLINE_UPTIME'") ||
         fail device_mutation "device-local install of '$1' refused or failed: $out"
     TS_LAST_MUTATION_UTC=$(utc)
 }
@@ -981,18 +1014,27 @@ withdraw_step() { # family (unicast|guard)
 }
 
 arm_timer() {
-    local arm_out state now left
-    now=$(date -u +%s)
-    left=$((DEADLINE_EPOCH - now - 2))
+    local arm_out state now_mono left
+    now_mono=$(device_mono) || now_mono=0
+    [ "$now_mono" -gt 0 ] ||
+        fail device_mutation "device monotonic clock unavailable; refusing to arm recovery"
+    [ "$now_mono" -ge "$BOUNDARY_UPTIME" ] ||
+        fail device_mutation "device monotonic clock moved backwards (reboot?); refusing to arm recovery"
+    [ "$DEADLINE_UPTIME" -gt 0 ] ||
+        fail device_mutation "device monotonic deadline unavailable; refusing to arm recovery"
+    # The offset is derived from the target monotonic clock, not from the
+    # controller wall clock, so a clock step on either side cannot delay the
+    # watchdog beyond the authorized horizon.
+    left=$((DEADLINE_UPTIME - now_mono - 2))
     [ "$left" -ge 60 ] || fail device_mutation "only ${left}s remain to the device deadline; refusing to arm recovery"
-    arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2") ||
+    arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'") ||
         fail device_mutation "device timer could not be armed: $arm_out"
     TIMER_ARMED=1
     state=$(rssh "systemctl show sadr-r2-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
     [ "$state" = "active" ] || fail device_mutation "device cleanup timer is not active ($state)"
     TS_WATCHDOG_ARMED_UTC=$(utc)
     TIMER_ACCURACY=$(rssh "systemctl show sadr-r2-cleanup.timer -p AccuracyUSec" 2>/dev/null | cut -d= -f2 || true)
-    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s deadline=$DEADLINE_UTC armed=$TS_WATCHDOG_ARMED_UTC"
+    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s deadline=$DEADLINE_UTC deadline_mono=$DEADLINE_UPTIME armed=$TS_WATCHDOG_ARMED_UTC"
 }
 
 # ---- Stage B: provider-table selection --------------------------------------
@@ -1177,6 +1219,9 @@ stage_f() {
     # Never set in a real execution; only the off-device harness sets it.
     if [ -n "${SADR_TEST_DEADLINE_SKEW:-}" ]; then
         DEADLINE_EPOCH=$((DEADLINE_EPOCH - SADR_TEST_DEADLINE_SKEW))
+        if [ "$DEADLINE_UPTIME" -gt 0 ]; then
+            DEADLINE_UPTIME=$((DEADLINE_UPTIME - SADR_TEST_DEADLINE_SKEW))
+        fi
         say "TEST SEAM: device deadline skewed into the past by ${SADR_TEST_DEADLINE_SKEW}s"
     fi
 
@@ -1354,7 +1399,7 @@ recovery_cleanup_and_verify() {
     RECOVERY_STATE=recovering
     local out crc=0 vrc=0 irc=0
     if [ -n "$RUNDIR" ] && rsudo "test -f '$RUNDIR/r2-recover.sh'" >/dev/null 2>&1; then
-        out=$(rsudo_err "sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2" 2>&1) || crc=$?
+        out=$(rsudo_err "sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'" 2>&1) || crc=$?
         say "recovery attempts rc=$crc $out"
         # Capture the per-attempt evidence here: the log is complete and the
         # runtime directory is still present (disarm removes it later).
@@ -1392,20 +1437,39 @@ recovery_cleanup_and_verify() {
     TS_ABSENCE_VERIFIED_UTC=$(utc)
     # Deadline expiry is a qualification failure even when safe recovery later
     # succeeds; the recovery itself continues so no owned state is abandoned.
-    if [ "$BOUNDARY" -eq 1 ] && [ "$DEADLINE_EPOCH" -gt 0 ]; then
-        local late_by
-        late_by=$(( $(date -u +%s) - DEADLINE_EPOCH ))
+    if [ "$BOUNDARY" -eq 1 ]; then
+        local late_by now_mono late_source
+        late_by=0
+        late_source=utc
+        now_mono=$(device_mono) || now_mono=0
+        if [ "$DEADLINE_UPTIME" -gt 0 ] && [ "$now_mono" -gt 0 ]; then
+            if [ "$now_mono" -lt "$BOUNDARY_UPTIME" ]; then
+                # A reboot resets /proc/uptime; the monotonic deadline cannot be
+                # compared across it. Record a breach and fall back to UTC so a
+                # reset cannot turn a late recovery into an on-time one.
+                late_by=$(( $(date -u +%s) - DEADLINE_EPOCH ))
+                [ "$late_by" -gt 0 ] || late_by=1
+                late_source=utc-after-monotonic-reset
+            else
+                late_by=$((now_mono - DEADLINE_UPTIME))
+                late_source=monotonic
+            fi
+        elif [ "$DEADLINE_EPOCH" -gt 0 ]; then
+            late_by=$(( $(date -u +%s) - DEADLINE_EPOCH ))
+            [ "$DEADLINE_UPTIME" -gt 0 ] &&
+                say "WARNING: device monotonic clock unavailable at the verdict; using UTC"
+        fi
         if [ "$late_by" -gt 0 ]; then
             DEADLINE_BREACH_SECONDS=$late_by
             # Never mask an earlier failure with the breach classification.
             if [ "$RESULT_STATUS" != "fail" ]; then
                 RESULT_STATUS=fail
                 RESULT_CLASS=deadline_breach
-                RESULT_MESSAGE="recovery verified absence ${late_by}s after the device deadline; qualification failure"
+                RESULT_MESSAGE="recovery verified absence ${late_by}s after the device deadline ($late_source); qualification failure"
                 EXPERIMENT_STATUS=fail
                 say "DEADLINE: $RESULT_MESSAGE"
             else
-                say "DEADLINE: recovery verified absence ${late_by}s after the device deadline (earlier failure retained)"
+                say "DEADLINE: recovery verified absence ${late_by}s after the device deadline ($late_source; earlier failure retained)"
             fi
         fi
     fi
@@ -1998,16 +2062,23 @@ fi
 execute_stages() {
     stage_a
     stage_enter boundary "production mutation boundary"
+    # Anchor the window on the target's monotonic clock before anything is
+    # mutated. A wall-clock adjustment on either side cannot move this horizon.
+    BOUNDARY_UPTIME=$(device_mono) || BOUNDARY_UPTIME=0
+    [ "$BOUNDARY_UPTIME" -gt 0 ] ||
+        fail harness "device monotonic clock unavailable; refusing the mutation boundary (UTC-only windows are not accepted)"
     BOUNDARY=1
     BOUNDARY_UTC=$(utc)
     BOUNDARY_EPOCH=$(date -u +%s)
     DEADLINE_EPOCH=$((BOUNDARY_EPOCH + DEADLINE))
+    DEADLINE_UPTIME=$((BOUNDARY_UPTIME + DEADLINE))
     DEADLINE_UTC=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
-    printf '{"crossed_utc":"%s","deadline_utc":"%s","deadline_epoch":%s,"test_id":"%s","selector":"%s","lookup_pref":%s,"terminal_pref":%s,"table":%s}\n' \
-        "$BOUNDARY_UTC" "$DEADLINE_UTC" "$DEADLINE_EPOCH" "$TEST_ID" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" \
+    printf '{"crossed_utc":"%s","deadline_utc":"%s","deadline_epoch":%s,"boundary_uptime":%s,"deadline_uptime":%s,"test_id":"%s","selector":"%s","lookup_pref":%s,"terminal_pref":%s,"table":%s}\n' \
+        "$BOUNDARY_UTC" "$DEADLINE_UTC" "$DEADLINE_EPOCH" "$BOUNDARY_UPTIME" "$DEADLINE_UPTIME" \
+        "$TEST_ID" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" \
         >"$OUT/mutation-boundary.json.tmp"
     mv "$OUT/mutation-boundary.json.tmp" "$OUT/mutation-boundary.json"
-    stage_done boundary pass "authorization consumed at $BOUNDARY_UTC; device deadline $DEADLINE_UTC; deployment begins"
+    stage_done boundary pass "authorization consumed at $BOUNDARY_UTC; device deadline $DEADLINE_UTC (monotonic $DEADLINE_UPTIME); deployment begins"
     deploy_runtime
     arm_timer
     stage_b

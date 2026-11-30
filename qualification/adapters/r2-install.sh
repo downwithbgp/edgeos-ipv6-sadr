@@ -4,7 +4,11 @@
 #
 # Every step takes the same lock as the cleanup script, refuses to mutate after
 # cleanup closed the window or after the device-side deadline, adds exactly one
-# approved object, and verifies that the target rendered it as intended.
+# approved object, and verifies that the target rendered it as intended. When
+# the caller supplies DEADLINE_UPTIME (the target monotonic clock at the
+# mutation boundary plus the window), that deadline is authoritative: a
+# wall-clock adjustment cannot reopen or extend the window. The UTC epoch is a
+# fail-closed secondary bound and remains the audit form.
 #
 # The adapter drives the ordering. The safe order for first activation is:
 #   terminal -> guard -> unicast -> lookup
@@ -16,10 +20,11 @@
 #   unicast    <DEST> via <VIA> dev <DEV> metric 1024 proto 194 table <TABLE>
 #   lookup     from <S> lookup <TABLE> pref <LOOKUP_PREF>
 #
-# usage: r2-install.sh STEP SELECTOR LOOKUP_PREF TERMINAL_PREF TABLE DEST VIA DEV DEADLINE_EPOCH RUNDIR
-# exit:  0 added and verified; 2/3 lock failure; 4 window closed; 5 deadline
-#        expired; 6 add failed; 7 the target did not render the object as
-#        intended (including proto 194 not being retained); 8 unknown step
+# usage: r2-install.sh STEP SELECTOR LOOKUP_PREF TERMINAL_PREF TABLE DEST VIA DEV DEADLINE_EPOCH RUNDIR [DEADLINE_UPTIME]
+# exit:  0 added and verified; 2 invalid argument or lock failure; 3 lock
+#        timeout; 4 window closed; 5 deadline expired; 6 add failed; 7 the
+#        target did not render the object as intended (including proto 194 not
+#        being retained); 8 unknown step
 set -u
 STEP=${1:?step required}
 SELECTOR=${2:?selector required}
@@ -31,6 +36,7 @@ VIA=${7:-}
 DEV=${8:-}
 DEADLINE=${9:?deadline epoch required}
 RUNDIR=${10:?runtime directory required}
+DEADLINE_UPTIME=${11:-0}
 LOG="$RUNDIR/cleanup.log"
 LOCK="$RUNDIR/lock"
 CLOSED="$RUNDIR/closed"
@@ -38,17 +44,46 @@ IP=${SADR_IP_BIN:-ip} # test seam for off-device tests
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG"; }
 
+printf '%s' "$DEADLINE" | grep -Eq '^[0-9]{1,12}$' || { log "install: invalid deadline epoch"; exit 2; }
+printf '%s' "$DEADLINE_UPTIME" | grep -Eq '^[0-9]{1,12}$' || { log "install: invalid monotonic deadline"; exit 2; }
+
+# Monotonic seconds from the target clock (default /proc/uptime). SADR_UPTIME_FILE
+# is an off-device test seam; production always reads /proc/uptime.
+uptime_seconds() {
+    up_file=${SADR_UPTIME_FILE:-/proc/uptime}
+    [ -r "$up_file" ] || return 1
+    up_value=$(cut -d' ' -f1 "$up_file" 2>/dev/null | cut -d. -f1)
+    case "$up_value" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$up_value"
+}
+
 exec 9>"$LOCK" || { log "install: cannot open lock"; exit 2; }
 flock -w 10 9 || { log "install: lock timeout"; exit 3; }
 if [ -e "$CLOSED" ]; then
     log "install: cleanup already closed the window; refusing mutation"
     exit 4
 fi
+# Admission is monotonic where the caller supplies the boundary-anchored
+# deadline: a backward wall-clock step cannot reopen the window. UTC remains a
+# fail-closed secondary bound and the audit form.
+mono_now=""
+if [ "$DEADLINE_UPTIME" -gt 0 ]; then
+    mono_now=$(uptime_seconds) || mono_now=""
+    if [ -z "$mono_now" ]; then
+        log "install: monotonic clock unavailable; refusing mutation"
+        exit 5
+    fi
+    if [ "$mono_now" -ge "$DEADLINE_UPTIME" ]; then
+        log "install: monotonic device deadline expired (mono=$mono_now deadline_mono=$DEADLINE_UPTIME); refusing mutation"
+        exit 5
+    fi
+fi
 now=$(date -u +%s)
 if [ "$now" -ge "$DEADLINE" ]; then
-    log "install: device deadline expired; refusing mutation"
+    log "install: UTC device deadline expired (utc=$now deadline_epoch=$DEADLINE); refusing mutation"
     exit 5
 fi
+log "install: admission mono=${mono_now:-unavailable} deadline_mono=$DEADLINE_UPTIME utc=$now deadline_epoch=$DEADLINE"
 
 # add_rule TUPLE PREF EXPECTED_BODY LABEL
 add_rule() {

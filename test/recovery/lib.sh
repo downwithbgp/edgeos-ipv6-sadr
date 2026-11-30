@@ -231,6 +231,12 @@ matches() { case "\$cmd" in *"\$1"*) return 0 ;; esac; return 1; }
 
 snap() { SADR_SNAPSHOT=1 nsenter -t $TARGET_PID -n -m /bin/sh "$TMP/snapshot.sh" 2>/dev/null || true; }
 if [ -f "$TMP/inj/dead" ]; then snap; echo "ssh: connect to host target port 22: Connection timed out" >&2; exit 255; fi
+# The monotonic clock read is not a mutation and must neither consume an armed
+# injection nor shift the scenario's command sequence. It runs after the dead
+# transport check, so a lost target also loses its clock read.
+case "\$cmd" in
+    *"/proc/uptime"*) nsenter -t $TARGET_PID -n -m /bin/sh -c "\$cmd"; exit \$? ;;
+esac
 if [ -f "$TMP/inj/armed" ]; then
     act=\$(cat "$TMP/inj/armed"); rm -f "$TMP/inj/armed"
     case "\$act" in
@@ -396,6 +402,10 @@ kernel_state_json() {
 install_owned() { # deadline-epoch [step ...]
     local deadline=$1; shift
     local steps="${*:-terminal guard unicast lookup}"
+    local deadline_uptime
+    # Exercise the monotonic admission path in the real kernel too.
+    deadline_uptime=$(ip netns exec "$TARGET_NS" cut -d' ' -f1 /proc/uptime | cut -d. -f1)
+    deadline_uptime=$((deadline_uptime + 600))
     RD="/run/sadr-r2-$(date -u +%s)-$$"
     ip netns exec "$TARGET_NS" install -d -m 0700 -o root -g root "$RD" || return 1
     ip netns exec "$TARGET_NS" install -m 0755 -o root -g root "$INSTALL" "$RD/r2-install.sh" || return 1
@@ -404,7 +414,7 @@ install_owned() { # deadline-epoch [step ...]
     # shellcheck disable=SC2086 # the step list is deliberately word-split
     for step in $steps; do
         ip netns exec "$TARGET_NS" sh "$RD/r2-install.sh" "$step" fd42:901::a1 21030 21031 10001 \
-            fd42:900::a2 fd42:900::a4 vxlan-t "$deadline" "$RD" >>"$TMP/install.log" 2>&1 || return 1
+            fd42:900::a2 fd42:900::a4 vxlan-t "$deadline" "$RD" "$deadline_uptime" >>"$TMP/install.log" 2>&1 || return 1
     done
     return 0
 }

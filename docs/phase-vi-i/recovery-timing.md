@@ -23,7 +23,7 @@ real-kernel environment or the target rehearsal; nothing here is inferred from a
 
 - Asset deployment duration: the adapter's model uses 11 s, taken from the earlier target measurement
   recorded in the adapter header; not re-measured in this phase.
-- R2 stage durations: the adapter's model (25 post-boundary round trips at 1.4 s, five probe phases,
+- R2 stage durations: the adapter's model (28 post-boundary round trips at 1.4 s, five probe phases,
   8 s teardown) — model, not a fresh measurement.
 - Manual intervention time: 30–45 s assumed for an operator acting on a known exact command.
 
@@ -36,16 +36,30 @@ leaving **~44 s** inside the window for manual intervention. Measured single-att
 the normal case completes near +14 s.
 
 **Full R2 (180 s mutation window).**
-Model: ~79 s (deployment 11 s + five probe phases + 25 round trips at 1.4 s + teardown 8 s + local
+Model: ~83 s (deployment 11 s + five probe phases + 28 round trips at 1.4 s + teardown 8 s + local
 2 s + 15 s recovery margin). Adding the bounded-recovery worst case: 66 s with the 12 s/8 s bounds →
-~145 s, leaving ~35 s. With the current 20 s/10 s bounds the worst case is 96 s → ~175 s, i.e. no
-usable margin. **Recommendation:** keep 180 s and adopt the 12 s/8 s attempt bounds for R2; the
+~149 s, leaving ~31 s. The adapter now passes the 12 s/8 s bounds explicitly; the wrapper defaults
+remain 20 s/10 s for direct callers. With those defaults the worst case would be 96 s → ~179 s,
+i.e. no usable margin. **Recommendation:** keep 180 s and the 12 s/8 s bounds for R2; the
 alternative is a revised duration of 240 s. Shortening verification or recovery is not proposed.
 
-## Monotonic enforcement
+## Monotonic enforcement — implemented
 
-`/proc/uptime` is available on the target and the wrapper already records monotonic values per
-attempt. For both the canary and R2 the deadline should be computed monotonically
-(`deadline = arm_uptime + horizon`) so a clock step cannot extend the mutation window, while UTC
-timestamps remain the evidence form. UTC-only enforcement remains in place at this commit; the
-monotonic form is the recommended change for the execution candidate.
+`/proc/uptime` is available on the target. At the mutation boundary the adapter reads the target
+monotonic second count and sets `DEADLINE_UPTIME = boundary_uptime + DEADLINE`. Installer admission,
+the watchdog offset, the recovery wrapper's lateness classification and the controller's
+late-recovery verdict all use that monotonic horizon. UTC remains the audit form; it is a fail-closed
+secondary bound at installer admission and the fallback for lateness when the monotonic clock is
+unreadable, but it is not a bound for the watchdog offset or the monotonic lateness comparison. The
+controller's own execution limit is measured from `/proc/uptime`, not bash `SECONDS`. A monotonic
+clock that cannot be read at the boundary is a pre-mutation failure (execute); the arming read is
+after deployment but before any routing mutation. A monotonic value below the boundary
+base (a reboot reset) is never read as on-time: the wrapper records lateness (fail-closed) and still
+recovers, and the controller records a breach. Backward- and forward-wall-clock cases and the
+reboot-reset case are covered by `test/qualification/test-r2.sh` and `test-recover.sh`.
+
+The adapter passes the reviewed **12 s cleanup / 8 s verify** bounds explicitly to the wrapper; the
+wrapper's defaults remain 20 s/10 s for direct callers. The boundary, arming and post-recovery
+lateness reads add three target clock reads (about 4.2 s at the measured 1.4 s per round trip). The
+adapter's timing model default is therefore 28 post-boundary round trips (25 + 3); the canary's
+margin absorbs them, and R2 must re-measure the added reads in preflight.

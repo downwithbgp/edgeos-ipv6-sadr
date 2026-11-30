@@ -21,21 +21,26 @@ what remains, so the next session continues rather than re-derives.
 Evidence: `$TMPDIR/vii03-matrix2.log`, `$TMPDIR/vii03-matrix.log`, `$TMPDIR/vii02-af.log`,
 `$TMPDIR/vii03-wd.log`, `$TMPDIR/vii01-qual.log`; harness output under `$TMPDIR/vih-e2e-evidence/`.
 
-## Not done (required by the maintainer instruction)
+## Post-checkpoint update (2026-11-30)
 
-1. **vii03** full re-run after the last adapter change: A–F, the 27-scenario matrix and the watchdog
-   suite. The fast gates pass (r2 57, recover 11, lock 5, manifest) and the capture scenario passes,
-   but the complete system re-run has not been done since `pcap_collect` replaced the nested
-   command substitutions.
-2. **vii04** targeted independent review of the changed recovery/evidence paths.
-3. **vii05** freeze, full manifest regeneration, push and actual green CI.
-4. **vii06** target read-only survey (§4). The target is reachable read-only and identified:
-   `EdgeRouter.ER-e50.v3.0.1.5862409.250924.1407`, kernel `4.14.54-UBNT`, **systemd 232**.
-   Nothing has been surveyed yet; in particular the target's missing-FIB-table rendering is
-   unverified.
-5. **vii07** target watchdog rehearsal without routing mutation (§6).
-6. **vii08** target single-rule recovery canary (§7) — must not start before vii05–vii07 pass.
-7. **vii09** timing reassessment (§5), fresh unsigned R2 candidate (§8) and the empirical report (§9).
+* **vii03** full re-run after the monotonic change: A–F **PASS**; injection matrix **28/28 PASS**;
+  controller-loss watchdog **3/3 PASS**.
+* **vii04** independent review: completed; should-fix findings (reboot/reset handling, the three
+  added clock reads in the timing model, and UTC wording) were fixed and re-tested.
+* **Monotonic deadline enforcement** implemented and documented in
+  `docs/phase-vi-i/monotonic-deadline.md`; focused tests are R2 62/62 and recover 16/16.
+* The target read-only survey and watchdog rehearsal were completed earlier (REPORT.md §5–6).
+* **vii05** freeze is in progress. **vii08** remains gated on explicit operator readiness; no
+  routing mutation has been performed.
+
+## Remaining after the 2026-11-30 update
+
+1. **vii05** freeze: regenerate the execution manifest, push and obtain actual green CI (in
+   progress).
+2. **vii08** target single-rule recovery canary: requires the explicit operator readiness
+   confirmation and a fresh short-lived authorization record bound to the frozen manifest. No
+   routing mutation has been performed.
+3. **vii09** post-canary timing reassessment, fresh unsigned R2 candidate and empirical report.
 
 ## Notes for the next session
 

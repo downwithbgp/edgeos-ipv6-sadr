@@ -118,11 +118,12 @@ reset_state() {
     } >>"$TMP/rules"
 }
 
-run_install() { # step
+run_install() { # step deadline [deadline_uptime]
     FAKE_RULES="$TMP/rules" FAKE_ROUTES="$TMP/routes" \
         SADR_IP_BIN="$TMP/fake-ip" \
+        SADR_UPTIME_FILE="${SADR_UPTIME_FILE:-$TMP/uptime}" \
         bash "$ROOT/qualification/adapters/r2-install.sh" "$1" "$SEL" "$LOOKUP" "$TERM" \
-        "$TABLE" "$DEST" "$VIA" "$DEV" "$2" "$RUNDIR"
+        "$TABLE" "$DEST" "$VIA" "$DEV" "$2" "$RUNDIR" "${3:-0}"
 }
 
 run_verify() {
@@ -193,6 +194,54 @@ if run_install terminal "$(( $(date -u +%s) - 10 ))"; then
 else
     ok "install refuses mutation after the device deadline"
 fi
+
+# ---- monotonic admission: a wall-clock step cannot reopen the window -------
+# Target uptime 1000; the monotonic deadline 900 is already expired while the
+# UTC deadline is far in the future. This is the backward-wall-clock case.
+reset_state
+fresh_rundir
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+if run_install terminal "$future" 900; then
+    bad "install mutated after the monotonic deadline despite a future UTC deadline"
+else
+    ok "install refuses after the monotonic deadline (backward wall-clock step)"
+fi
+if grep -q "^$TERM:" "$TMP/rules"; then
+    bad "the backdated-clock refusal still mutated the RPDB"
+else
+    ok "the monotonic refusal left the RPDB unchanged"
+fi
+
+# The forward-wall-clock case (UTC expired, monotonic still open) is also
+# refused: the UTC check is a fail-closed secondary bound, not a second window.
+reset_state
+fresh_rundir
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+if run_install terminal "$(( $(date -u +%s) - 10 ))" 2000; then
+    bad "install mutated with an expired UTC deadline and an open monotonic deadline"
+else
+    ok "install retains the UTC fail-closed bound (forward wall-clock step)"
+fi
+
+# A monotonic deadline that cannot be read is a refusal, never a UTC fallback.
+reset_state
+fresh_rundir
+if SADR_UPTIME_FILE="$TMP/no-such-uptime" run_install terminal "$future" 2000; then
+    bad "install mutated with an unreadable monotonic clock"
+else
+    ok "install refuses when the monotonic clock is unreadable"
+fi
+
+# The normal path still admits while both deadlines are open.
+reset_state
+fresh_rundir
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+if run_install terminal "$future" 2000 && grep -q "^$TERM:" "$TMP/rules"; then
+    ok "install admits while the monotonic and UTC deadlines are open"
+else
+    bad "install refused a valid monotonic admission"
+fi
+
 reset_state
 fresh_rundir
 : >"$RUNDIR/closed"
@@ -546,14 +595,19 @@ fi
 # Phase VI-G authorizes 180 s with a 150 s watchdog horizon from the boundary
 # and the final 30 s reserve. Arming --on-active=$DEADLINE after deployment
 # would fire late; the timer must use the remaining time to the boundary
-# deadline, with a 2 s scheduling allowance.
+# deadline, derived from the target monotonic clock, with a 2 s scheduling
+# allowance. UTC is retained for audit, not for the watchdog offset.
 # shellcheck disable=SC2016 # these are literal shell patterns being matched
-if grep -Fq 'DEADLINE_EPOCH=$((BOUNDARY_EPOCH + DEADLINE))' "$ROOT/qualification/adapters/r2-canary.sh" &&
-    grep -Fq 'left=$((DEADLINE_EPOCH - now - 2))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+if grep -Fq 'BOUNDARY_UPTIME=$(device_mono)' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'DEADLINE_UPTIME=$((BOUNDARY_UPTIME + DEADLINE))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'left=$((DEADLINE_UPTIME - now_mono - 2))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'monotonic clock moved backwards' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'utc-after-monotonic-reset' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq '[ "$late_by" -gt 0 ] || late_by=1' "$ROOT/qualification/adapters/r2-canary.sh" &&
     grep -Fq -- '--on-active=$left' "$ROOT/qualification/adapters/r2-canary.sh"; then
-    ok "the device watchdog is anchored to the mutation-boundary deadline"
+    ok "the device watchdog is anchored to the mutation-boundary monotonic deadline"
 else
-    bad "the device watchdog is not boundary-anchored"
+    bad "the device watchdog is not boundary-anchored on the monotonic deadline"
 fi
 
 # ---- one disarm transition and an explicit RECOVERY_FAILED --------------------
