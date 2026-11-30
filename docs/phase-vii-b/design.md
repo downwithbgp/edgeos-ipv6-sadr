@@ -47,8 +47,13 @@ controller host
 * `S` is the existing synthetic source. It is assigned only inside `E1`, never on the router.
 * `I` and `E` are two controlled destination addresses in the existing lab prefix, both on `E2`.
 * `P` is the existing distinguishable synthetic provider next hop on `E3`.
-* `E3` has IPv6 forwarding enabled and the connected lab prefix on its macvlan. When the router
-  sends a packet addressed to `I` or `E` to `P`, `E3` forwards it on-link to `E2`.
+* `E3` has IPv6 forwarding enabled (namespace and macvlan) and the connected lab prefix on its
+  macvlan. When the router sends a packet addressed to `I` or `E` to `P`, `E3` forwards it on-link
+  to `E2`.
+* The R3 controller endpoints use **macvlan bridge mode**. R2's `private` mode blocks sibling
+  macvlan communication, which would prevent the required `E3 -> E2` provider forwarding. The
+  change is controller-side lab preparation only; it does not touch the router, `main`, the
+  production VXLAN or any protected object.
 * `E2` therefore observes **two distinguishable ingress paths**: frames from the router MAC
   (main-table or internal-table forwarding) and frames from the `E3` MAC (provider forwarding).
 * The source capture (`E1`), destination capture (`E2`) and provider capture (`E3`) are independent

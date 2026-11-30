@@ -223,6 +223,8 @@ V6=""
 PREFIX=""
 IDEST=""
 EDEST=""
+IDEST_NET=""
+EDEST_NET=""
 CTRLSRC=""
 PROVIDER_VIA=""
 COVER=""
@@ -515,6 +517,8 @@ print(net.network_address, net.network_address + 0xa2, net.network_address + 0xa
 PY
 )"
     COVER="$PREFIX/64"
+    IDEST_NET="$IDEST/128"
+    EDEST_NET="$EDEST/128"
     if [ -z "$IDEST" ] || [ -z "$EDEST" ] || [ -z "$CTRLSRC" ] || [ -z "$PROVIDER_VIA" ]; then
         fail controller_preparation "cannot derive the test addresses"
     fi
@@ -553,7 +557,10 @@ stage0_prepare() {
     done
     local pair
     for pair in "$MV1:$NS_E1" "$MV2:$NS_E2" "$MV3:$NS_E3"; do
-        if ! ip link add "${pair%%:*}" link "$IF" type macvlan mode private 2>"$CTRLERR"; then
+        # Bridge mode is required for R3: the provider endpoint E3 must be able
+        # to forward a calibrated packet to the destination endpoint E2. The R2
+        # private mode blocks sibling macvlan communication.
+        if ! ip link add "${pair%%:*}" link "$IF" type macvlan mode bridge 2>"$CTRLERR"; then
             controller_fail "cannot create macvlan ${pair%%:*}"
         fi
         ip link set "${pair%%:*}" netns "${pair#*:}" 2>"$CTRLERR" ||
@@ -582,6 +589,10 @@ stage0_prepare() {
     # what makes the provider covering route a real alternate path.
     ip netns exec "$NS_E3" sysctl -qw net.ipv6.conf.all.forwarding=1 2>"$CTRLERR" ||
         controller_fail "cannot enable forwarding on the provider endpoint"
+    ip netns exec "$NS_E3" sysctl -qw "net.ipv6.conf.$MV3.forwarding=1" 2>"$CTRLERR" ||
+        controller_fail "cannot enable forwarding on the provider macvlan"
+    ip netns exec "$NS_E3" sysctl -qw "net.ipv6.conf.$MV3.accept_ra=0" 2>"$CTRLERR" ||
+        controller_fail "cannot disable RA acceptance on the provider macvlan"
     local dad=""
     for _ in $(seq 1 20); do
         dad=$(ip netns exec "$NS_E2" ip -6 addr show dev "$MV2" 2>"$CTRLERR")
@@ -1043,15 +1054,20 @@ transfer() { # local remote
 }
 
 install_step() { # step
-    local out
-    out=$(rsudo_err "sh '$RUNDIR/r3-install.sh' '$1' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$CUTOFF_EPOCH' '$RUNDIR' '$CUTOFF_UPTIME'") ||
-        fail device_mutation "device-local install of '$1' refused or failed: $out"
+    local out detail=""
+    if ! out=$(rsudo_err "sh '$RUNDIR/r3-install.sh' '$1' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST_NET' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$CUTOFF_EPOCH' '$RUNDIR' '$CUTOFF_UPTIME'"); then
+        rsudo "cat '$RUNDIR/cleanup.log'" >"$OUT/device-install.log" 2>/dev/null || true
+        if [ -s "$OUT/device-install.log" ]; then
+            detail=$(tail -4 "$OUT/device-install.log" | tr '\n' ';')
+        fi
+        fail device_mutation "device-local install of '$1' refused or failed: ${detail:-$out}"
+    fi
     TS_LAST_MUTATION_UTC=$(utc)
 }
 
 withdraw_step() { # step
     local out
-    out=$(rsudo_err "sh '$RUNDIR/r3-cleanup.sh' --step '$1' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
+    out=$(rsudo_err "sh '$RUNDIR/r3-cleanup.sh' --step '$1' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST_NET' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'") ||
         fail device_mutation "withdrawal of the owned '$1' object failed: $out"
     TS_LAST_MUTATION_UTC=$(utc)
 }
@@ -1066,7 +1082,7 @@ arm_timer() {
     [ "$DEADLINE_UPTIME" -gt 0 ] || fail device_mutation "device absence deadline unavailable; refusing to arm recovery"
     left=$((WATCHDOG_UPTIME - now_mono - 2))
     [ "$left" -ge 60 ] || fail device_mutation "only ${left}s remain to the watchdog start; refusing to arm recovery"
-    arm_out=$(rsudo_err "systemd-run --unit=sadr-r3-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r3-recover.sh' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'") ||
+    arm_out=$(rsudo_err "systemd-run --unit=sadr-r3-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r3-recover.sh' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST_NET' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'") ||
         fail device_mutation "device timer could not be armed: $arm_out"
     TIMER_ARMED=1
     state=$(rssh "systemctl show sadr-r3-cleanup.timer -p ActiveState" 2>/dev/null | cut -d= -f2 || true)
@@ -1254,7 +1270,9 @@ stage_d() {
             fail device_mutation "D2 provider internal guard was not restored"
         say "D2 internal guard independently rejects I; provider guard restored"
     fi
-    stage_done stage_d pass "I rejected by the internal-table guard (0 delivered, 0 provider, 0 main); E still via P; control=$PH_C/$CONTROL_N; independent internal-guard distinction is ${SADR_QUAL_D2:+the off-device D2 phase}${SADR_QUAL_D2:-the off-device D2 test}"
+    local d2_note="the off-device D2 test"
+    [ "${SADR_QUAL_D2:-0}" = 1 ] && d2_note="the off-device D2 phase"
+    stage_done stage_d pass "I rejected by the internal-table guard (0 delivered, 0 provider, 0 main); E still via P; control=$PH_C/$CONTROL_N; independent internal-guard distinction is $d2_note"
 }
 
 # ---- Stage E: internal-lookup failure protection ---------------------------
@@ -1418,7 +1436,7 @@ recovery_device_verify() {
         RECOVERY_DETAIL="the deployed cleanup/verifier script is not available"
         return 5
     fi
-    out=$(rsudo_err "sh '$RUNDIR/r3-cleanup.sh' --verify '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || vrc=$?
+    out=$(rsudo_err "sh '$RUNDIR/r3-cleanup.sh' --verify '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST_NET' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR'" 2>&1) || vrc=$?
     vrc=${vrc:-0}
     if [ "$vrc" -eq 0 ]; then
         RECOVERY_DETAIL="device-local positive verification passed (both tables, all three priorities)"
@@ -1461,7 +1479,7 @@ recovery_independent_verify() { # owned|post
     SADR_QUAL_ROUTER="$ROUTER" SADR_QUAL_SSH_KEY="$SSH_KEY" \
         SADR_QUAL_KNOWN_HOSTS="${SADR_QUAL_KNOWN_HOSTS:-}" \
         bash "$VERIFIER_PATH" "--$mode" "$SELECTOR" "$IPREF" "$LOOKUP_PREF" "$TERMINAL_PREF" \
-        "$ITABLE" "$TABLE" "$IDEST" >"$OUT/recovery-verify-$mode.log" 2>&1 || vrc=$?
+        "$ITABLE" "$TABLE" "$IDEST_NET" >"$OUT/recovery-verify-$mode.log" 2>&1 || vrc=$?
     vrc=${vrc:-0}
     if [ "$vrc" -eq 0 ]; then
         RECOVERY_DETAIL="independent $mode verification passed (both tables, all priorities, protected state)"
@@ -1480,7 +1498,7 @@ recovery_cleanup_and_verify() {
     RECOVERY_STATE=recovering
     local out crc=0 vrc=0 irc=0
     if [ -n "$RUNDIR" ] && rsudo "test -f '$RUNDIR/r3-recover.sh'" >/dev/null 2>&1; then
-        out=$(rsudo_err "sh '$RUNDIR/r3-recover.sh' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'" 2>&1) || crc=$?
+        out=$(rsudo_err "sh '$RUNDIR/r3-recover.sh' '$SELECTOR' '$IPREF' '$LOOKUP_PREF' '$TERMINAL_PREF' '$ITABLE' '$TABLE' '$IDEST_NET' '$COVER' '$PROVIDER_VIA' '$PREFIX_IF' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'" 2>&1) || crc=$?
         say "recovery attempts rc=$crc $out"
         capture_attempts_log
         case "$crc" in
@@ -1735,8 +1753,8 @@ write_result() {
     add_env RESULT_TERMINAL_PREF "$TERMINAL_PREF"
     add_env RESULT_INTERNAL_TABLE "$ITABLE"
     add_env RESULT_PROVIDER_TABLE "$TABLE"
-    add_env RESULT_INTERNAL_DESTINATION "$IDEST"
-    add_env RESULT_EXTERNAL_DESTINATION "$EDEST"
+    add_env RESULT_INTERNAL_DESTINATION "$IDEST_NET"
+    add_env RESULT_EXTERNAL_DESTINATION "$EDEST_NET"
     add_env RESULT_PROVIDER_COVER "$COVER"
     add_env RESULT_PROVIDER_VIA "$PROVIDER_VIA"
     add_env RESULT_CONTROL "$CTRLSRC"

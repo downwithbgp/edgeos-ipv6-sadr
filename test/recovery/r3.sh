@@ -289,6 +289,11 @@ else
 fi
 if assert_no_owned_r3; then pass "R3 baseline leaves no owned state"; else fail "R3 baseline left owned state"; fi
 if [ "$(runtime_dirs_r3)" -eq 0 ]; then pass "R3 baseline leaves no runtime directory"; else fail "R3 baseline left a runtime directory"; fi
+# The baseline created and removed its endpoints; the target can retain stale
+# neighbour entries with the old MACs. Clear only the lab interface so the
+# execute run's refresh starts from a clean state. This is lab-only harness
+# hygiene, not a production mutation.
+ip netns exec "$TARGET_NS" ip -6 neigh flush dev vxlan-t 2>/dev/null || true
 
 OUT="$EVID/r3"
 rc=0
