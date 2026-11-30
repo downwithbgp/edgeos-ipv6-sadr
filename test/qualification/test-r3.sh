@@ -110,7 +110,7 @@ case "$*" in
     [ "${FAKE_ADD_MODE:-ok}" = ok ] || exit 2
     append_route "${*: -1}" "$4 dev $6 metric 1024 proto 194"
     ;;
-  "-6 route del unreachable default table "*)
+  "-6 route del unreachable default "*)
     [ "${FAKE_DEL_FAIL:-}" = provider-default ] && exit 2
     t=${*: -1}; del_route_exact "$t" 'unreachable default metric 4096 proto 194'
     ;;
@@ -118,7 +118,7 @@ case "$*" in
     t=${*: -1}; del_route_exact "$t" "unreachable $5 metric 4096 proto 194"
     ;;
   "-6 route del "*" table "*)
-    [ "${FAKE_DEL_FAIL:-}" = internal-unicast ] && case "$*" in *"fd42:900::a2/128 table 10000"*) exit 2 ;; esac
+    [ "${FAKE_DEL_FAIL:-}" = internal-unicast ] && case "$*" in *"fd42:900::a2/128"*"table 10000"*) exit 2 ;; esac
     t=${*: -1}; pfx=$4
     f=$(table_file "$t")
     [ -f "$f" ] || exit 0

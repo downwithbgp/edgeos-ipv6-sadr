@@ -49,7 +49,8 @@ controller host
 * `P` is the existing distinguishable synthetic provider next hop on `E3`.
 * `E3` has IPv6 forwarding enabled (namespace and macvlan) and the connected lab prefix on its
   macvlan. When the router sends a packet addressed to `I` or `E` to `P`, `E3` forwards it on-link
-  to `E2`.
+  to `E2`. The controller programs E3's destination neighbour entries to the current `E2` MAC before
+  the probes, so a stale entry from a previous run cannot drop the first provider packet.
 * The R3 controller endpoints use **macvlan bridge mode**. R2's `private` mode blocks sibling
   macvlan communication, which would prevent the required `E3 -> E2` provider forwarding. The
   change is controller-side lab preparation only; it does not touch the router, `main`, the
@@ -206,9 +207,10 @@ The R2 split schedule is not inherited blindly. The R3 model is:
 
 * deploy 11 s;
 * seven probe phases at 3.5 s = 24.5 s;
-* 36 charged SSH round trips at 1.4 s = 50.4 s;
+* 39 charged SSH round trips at 1.4 s = 54.6 s (including the three
+  controlled-address neighbour deletions before the refresh pings);
 * teardown 8 s and local cleanup 2 s;
-* total model 96 s; plus the 15 s normal-sequence margin = 111 s.
+* total model 100 s; plus the 15 s normal-sequence margin = 115 s.
 
 Proposed schedule inside the 240 s maximum:
 
@@ -221,7 +223,7 @@ Proposed schedule inside the 240 s maximum:
 | Recovery budget (3 × (12 + 8) + 2 × 2, with overhead) | 85 |
 | Teardown reserve | 20 |
 
-Checks: `111 ≤ 120`; `130 + 85 = 215 ≤ 220`; `220 + 20 = 240`. The model uses the R2 measured
+Checks: `115 ≤ 120`; `130 + 85 = 215 ≤ 220`; `220 + 20 = 240`. The model uses the R2 measured
 per-round-trip figure of 1.4 s; the target readiness preflight must re-measure SSH latency and
 recompute before the boundary. If the measured model plus margin does not fit 120 s, the run stops
 before mutation and returns a split-experiment or revised-duration request. The 240 s window is not

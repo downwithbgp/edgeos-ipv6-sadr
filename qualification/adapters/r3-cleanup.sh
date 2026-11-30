@@ -320,11 +320,14 @@ $dr_lines
 EOF
     [ "$dr_foreign" -eq 0 ] || return 3
     [ "$dr_owned" -eq 1 ] || return 0
+    # Delete the exact owned object. `ip route del unreachable <prefix>` alone
+    # can delete a sibling unicast at the same prefix (observed on the target
+    # kernel), so the type attributes are always part of the deletion tuple.
     case "$dr_kind" in
-        default-guard) "$IP" -6 route del unreachable default table "$dr_table" 2>>"$LOG" ;;
-        guard) "$IP" -6 route del unreachable "$IDEST" table "$dr_table" 2>>"$LOG" ;;
-        unicast-internal) "$IP" -6 route del "$IDEST" table "$dr_table" 2>>"$LOG" ;;
-        unicast-via) "$IP" -6 route del "$COVER" table "$dr_table" 2>>"$LOG" ;;
+        default-guard) "$IP" -6 route del unreachable default metric 4096 proto 194 table "$dr_table" 2>>"$LOG" ;;
+        guard) "$IP" -6 route del unreachable "$IDEST" metric 4096 proto 194 table "$dr_table" 2>>"$LOG" ;;
+        unicast-internal) "$IP" -6 route del "$IDEST" dev "$IDEV" metric 1024 proto 194 table "$dr_table" 2>>"$LOG" ;;
+        unicast-via) "$IP" -6 route del "$COVER" via "$PVIA" dev "$PDEV" metric 1024 proto 194 table "$dr_table" 2>>"$LOG" ;;
     esac
     dr_rc=$?
     if [ "$dr_rc" -ne 0 ]; then
@@ -483,8 +486,16 @@ for p in "$IPREF" "$PPREF"; do
     b=$(rule_bodies "$p") || { log "terminal: lookup state unreadable; retaining terminal"; rc=5; b="unreadable"; }
     [ -n "$b" ] && remaining_lookup=1
 done
-if [ "$remaining_lookup" -ne 0 ]; then
-    log "terminal: an experimental lookup remains; retaining the terminal guard"
+# The terminal guard is removed only when every experimental lookup AND both
+# route tables are verifiably empty. A failed route deletion or a foreign route
+# at an owned prefix must keep the terminal protection in place.
+routes_remaining=0
+for t in "$ITABLE" "$PTABLE"; do
+    tr=$(table_routes "$t") || { log "terminal: route table $t unreadable; retaining terminal"; rc=5; routes_remaining=1; continue; }
+    [ -n "$tr" ] && routes_remaining=1
+done
+if [ "$remaining_lookup" -ne 0 ] || [ "$routes_remaining" -ne 0 ]; then
+    log "terminal: an experimental lookup or route remains; retaining the terminal guard"
     [ "$rc" -eq 0 ] && rc=3
 else
     delete_exact_rule "$TPREF" "from $SELECTOR unreachable" "terminal"

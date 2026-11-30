@@ -144,7 +144,7 @@ trap '' PIPE
 # 130 + 85 = 215 <= 220 absence; 220 + 20 = 240 final.
 ROUND_TRIP_SECONDS=${SADR_QUAL_ROUND_TRIP_SECONDS:-1.4}
 RECOVERY_MARGIN=${SADR_QUAL_RECOVERY_MARGIN:-15}
-BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-36}
+BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-39}
 DEPLOY_SECONDS=${SADR_QUAL_DEPLOY_SECONDS:-11}
 TEARDOWN_SECONDS=${SADR_QUAL_TEARDOWN_SECONDS:-8}
 LOCAL_SECONDS=${SADR_QUAL_LOCAL_SECONDS:-2}
@@ -640,6 +640,15 @@ stage0_prepare() {
     if [ "$E1_MAC" = "$E2_MAC" ] || [ "$E1_MAC" = "$E3_MAC" ]; then
         fail controller_preparation "endpoint MACs are not distinct"
     fi
+    # Prime E3's provider-path neighbours for the two controlled destinations.
+    # A stale E3 entry to a previous run's E2 MAC silently drops the first
+    # forwarded provider packet; the one-packet matrix phase cannot tolerate it.
+    if ! ip netns exec "$NS_E3" ip -6 neigh replace "$IDEST" lladdr "$E2_MAC" dev "$MV3" nud reachable 2>"$CTRLERR"; then
+        controller_fail "cannot program the provider endpoint neighbour for I"
+    fi
+    if ! ip netns exec "$NS_E3" ip -6 neigh replace "$EDEST" lladdr "$E2_MAC" dev "$MV3" nud reachable 2>"$CTRLERR"; then
+        controller_fail "cannot program the provider endpoint neighbour for E"
+    fi
 
     cat >"$OUT/send.py" <<'PY'
 import socket, sys, time
@@ -824,11 +833,19 @@ stage1_preflight() {
 }
 
 neighbour_refresh() { # ns addr mac label
-    local ns=$1 addr=$2 mac=$3 label=$4 entry
+    local ns=$1 addr=$2 mac=$3 label=$4 entry rep_out rep_rc=0
+    # A previous run can leave a REACHABLE entry with an old endpoint MAC, and
+    # delete+ping cannot always clear it. Program the controlled synthetic
+    # address to the known endpoint MAC deterministically, then use the ping to
+    # verify the dataplane/ND path.
+    rep_out=$(rssh_err "ip -6 neigh replace $addr lladdr $mac dev $PREFIX_IF nud reachable") || rep_rc=$?
+    say "neighbour $label: replace rc=$rep_rc output='$rep_out' expected_mac=$mac"
+    [ "$rep_rc" -eq 0 ] || fail target_preflight "$label cannot program the target neighbour entry: $rep_out"
     ip netns exec "$ns" ping -6 -c 1 -W 2 -I "$addr" "$GW6" >/dev/null 2>"$CTRLERR" ||
         fail target_preflight "$label endpoint cannot exchange ND with the target from $addr"
     entry=$(rssh "ip -6 neigh show $addr dev $PREFIX_IF") ||
         fail target_preflight "$label neighbour read failed"
+    say "neighbour $label: entry='$entry' expected_mac=$mac"
     printf '%s' "$entry" | grep -Fqi "lladdr $mac" ||
         fail target_preflight "$label neighbour entry was not refreshed to $mac: $entry"
 }
@@ -1310,6 +1327,16 @@ stage_e() {
 # ---- Stage F: internal forwarding restoration ------------------------------
 stage_f() {
     stage_enter stage_f "F internal forwarding restoration"
+    # Test-only seam: move the device deadline into the past after the last
+    # mutation so the late-recovery verdict is exercised deterministically.
+    # Never set in a real execution; only the off-device matrix sets it.
+    if [ -n "${SADR_TEST_DEADLINE_SKEW:-}" ]; then
+        DEADLINE_EPOCH=$((DEADLINE_EPOCH - SADR_TEST_DEADLINE_SKEW))
+        if [ "$DEADLINE_UPTIME" -gt 0 ]; then
+            DEADLINE_UPTIME=$((DEADLINE_UPTIME - SADR_TEST_DEADLINE_SKEW))
+        fi
+        say "TEST SEAM: device deadline skewed into the past by ${SADR_TEST_DEADLINE_SKEW}s"
+    fi
     install_step internal-unicast
     device_snapshot || fail device_mutation "state read failed after internal-unicast restoration"
     [ "$(count_at "$IPREF")" -eq 1 ] || fail device_mutation "internal lookup is missing"

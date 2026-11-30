@@ -639,6 +639,13 @@ scenario_deadline_and_closed() {
 }
 
 # ---- main -------------------------------------------------------------------
+# R3 reuses the qualified oracle (record/expect/run_adapter_scenario and the
+# adversarial scenario helpers) by sourcing this file with the guard set.
+if [ "${SADR_MATRIX_LIB_ONLY:-0}" = 1 ]; then
+    # shellcheck disable=SC2317 # return exits a sourced file; exit is the executed fallback
+    return 0 2>/dev/null || exit 0
+fi
+
 # Mutation boundaries first (the deployed state grows), then the adversarial set.
 
 setup

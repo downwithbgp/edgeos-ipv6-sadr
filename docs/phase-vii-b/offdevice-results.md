@@ -1,12 +1,13 @@
 # Phase VII-B — off-device real-kernel R3 A–G qualification
 
-**Status:** PASS on the disposable real-kernel environment. This is **Verified (generic Linux)**,
-not EdgeOS or target qualification. No production router was contacted or mutated.
+**Status:** PASS on the disposable real-kernel environment, on the final frozen binding. This is
+**Verified (generic Linux)**, not EdgeOS or target qualification. No production router was
+contacted or mutated.
 
-Run date: 2026-11-30. Mutation boundary `2026-11-30T21:36:30Z`. Harness:
+Final run: 2026-11-30. Mutation boundary `2026-11-30T23:17:00Z`. Harness:
 `test/recovery/r3.sh` (root; host systemd). Raw evidence is outside the repository at
-`$TMPDIR/r3-e2e-evidence/` (the result JSON SHA-256 is
-`a254a6d3fe1edb3ec751ffb058400b90604db83ce0384deea6deaaae28791d35` for this run).
+`$TMPDIR/r3-e2e-final3/`; the result JSON SHA-256 is
+`9405b0c69d5ebba6151c62c880f84bef88b33f89a31854dfba84bce6b05c1540`.
 
 ## 1. Environment
 
@@ -28,9 +29,9 @@ independent watchdog execution in the target namespace, and no host-namespace st
 
 | Item | SHA-256 |
 |---|---|
-| `r3-canary.sh` | `32fe87854229976682675f5822ab16e48bf25f2432019f4b5d6c6809a658cc64` |
+| `r3-canary.sh` | `bc546079a3175f73abe57324ac83bc25a957d127387739c035bf1595481e8219` |
 | `r3-install.sh` | `aba1b8afddcb68a5f26c5894f6c0df49ee7c9bdb034c259ddd20106130fa1f8e` |
-| `r3-cleanup.sh` | `9df7b3e9e992ab52c4dd2ad95bbdc791b0941fb2b0540a722de49c587663490a` |
+| `r3-cleanup.sh` | `9f7ef478df2ff6a60345656f2666036ddec97b585cee99879f0beb407a879fb5` |
 | `r3-recover.sh` | `4ad299a936ec94b4f467dfcc7b5f1ca1829b9230c231a26d3c3568b79ec1a8d1` |
 | `r3-verify-clean.sh` | `a65414519c2ed41850e7a50b48ac5ef8782f597811342acdb0b30f2dea0fc100` |
 
@@ -75,13 +76,12 @@ Key evidence:
 
 | Item | Result |
 |---|---|
-| Mutation boundary / watchdog armed | `2026-11-30T21:36:30Z` |
-| Last mutation | `2026-11-30T21:36:45Z` |
-| Recovery started | `2026-11-30T21:36:48Z` |
-| Absence verified | `2026-11-30T21:36:49Z` |
-| Watchdog teardown | `2026-11-30T21:36:51Z` |
-| Runtime removed / final verification | `2026-11-30T21:36:52Z` |
-| Recovery attempts | 1/3 |
+| Mutation boundary / watchdog armed | `2026-11-30T23:17:00Z` / `23:17:01Z` |
+| Last mutation | `2026-11-30T23:17:17Z` |
+| Recovery started | `2026-11-30T23:17:20Z` |
+| Absence verified | `2026-11-30T23:17:21Z` |
+| Watchdog teardown / runtime removed / final verification | `2026-11-30T23:17:24Z` |
+| Recovery attempts | 1/3; elapsed 1 s; `elapsed_source=monotonic`; `cleanup_rc=0`, `verify_rc=0`, `late=0` |
 | Deadline breach | 0 s |
 | Experiment / orchestration | PASS / PASS |
 | Device cleanup / controller cleanup | PASS / PASS |
@@ -103,7 +103,14 @@ staging file. The host default namespace fingerprint was unchanged
 | 4 | Private macvlan mode blocked the required E3→E2 provider forwarding | R3 controller endpoints use macvlan bridge mode; E3 forwarding enabled at namespace and macvlan level |
 | 5 | Install failure diagnostics were empty because the device script logs only to the runtime file | the adapter now copies the device install log into the result on failure |
 
-The device-level suite remains 28/28 after these edits.
+The final binding additionally includes the recovery hardening found by the 36-scenario fault
+matrix (`docs/phase-vii-b/recovery-faults.md`): exact route deletion by type/metric/protocol,
+terminal-last gated on both tables being empty, deterministic target/E3 synthetic-neighbour
+programming, and the updated `39 × 1.4 s` / `100 s` / `115 s ≤ 120 s` timing model. The final A–G
+above was rerun on that hardened binding.
+
+The device-level suite is 28/28; the full R3 recovery matrix is 36/36. `make lint` and
+`make test-qualification` are green.
 
 ## 6. Honest limits
 
@@ -115,15 +122,15 @@ The device-level suite remains 28/28 after these edits.
   distinguished**; the target stage E independently establishes the provider-table guard. The
   target report must preserve that distinction.
 * The off-device `SADR_QUAL_D2=1` branch is test-only and is not set for the target run.
-* The macvlan bridge mode and E3 forwarding are controller-side lab preparation, not production
-  changes.
+* The macvlan bridge mode, E3 forwarding and controller-side neighbour programming are
+  controller-side lab preparation, not production changes.
 * The R3 target mutation window, operator readiness, production baseline and protected-state
   comparison remain separate gates.
 
 ## 7. Next gates
 
-1. R3-specific recovery fault injection and re-run of the affected historical recovery scenarios.
-2. Targeted independent review of the R3 extension, findings disposition and frozen executable
+1. Targeted independent review of the R3 extension, finding disposition and frozen executable
    manifest/CI.
-3. Target baseline, table/priority availability, containment, timing and fresh operator readiness.
-4. The single conditionally authorized R3 production A–G session; stop at the R4 gate.
+2. Target baseline, table/priority availability, synthetic containment, timing fit and fresh
+   operator readiness.
+3. The single conditionally authorized R3 production A–G session; stop at the R4 gate.
