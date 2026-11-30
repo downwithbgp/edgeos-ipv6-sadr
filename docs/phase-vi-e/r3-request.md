@@ -1,12 +1,14 @@
 # Phase VI-E — narrow R3 authorization request (internal whitelist)
 
-**Status:** request only. **NOT AUTHORIZED, NOT EXECUTED.** R3 execution is outside the Phase VI-E
-scope freeze. Nothing in this document has been performed.
+**Status:** readiness superseded by Phase VII-B. R2 is accepted as **PASS** at `f05803d`, so the R3
+contingency is met. One R3 production mutation session is **conditionally authorized** by the
+maintainer's Phase VII-B decision, subject to the off-device, recovery, review, manifest, baseline,
+timing and fresh operator-readiness gates. R3 has **not been executed**; no production mutation has
+been performed under this request.
 
-**R3 is not ready (Phase VI-G):** the renewed R2 attempt completed stage A but failed at stage B on a
-harness sequencing defect; the provider-table probes and the table-level terminal rejection were not
-produced. A corrected R2 run under a fresh authorization is required before this request can be
-reconsidered.
+The Phase VI-G readiness note below is historical. The accepted design and exact R3 envelope are
+`docs/phase-vii-b/design.md` and `docs/phase-vii-b/resource-manifest.json`; where this document and
+the Phase VII-B design differ, the Phase VII-B design wins.
 
 ## 1. Why R3, and why it is contingent
 

@@ -1,10 +1,12 @@
 # Phase VI-E — R1 closure, R2 readiness, compatibility review
 
-**Status:** R1 dataplane qualification **PASS** with a separate orchestration failure. R2 is
-narrowed and implemented off-device but **NOT EXECUTED** — it stopped at documented gate failures.
-The compatibility review and refined request C are complete. **R3 is not authorized, not prepared
-for execution and not run.** No production mutation was performed in this phase. PR #1 remains
-draft and unmerged; no tag or release was published.
+**Status:** historical Phase VI-E record. At the end of this phase R1 dataplane qualification was
+**PASS** with a separate orchestration failure, R2 was narrowed and implemented off-device but
+**NOT EXECUTED**, and R3 was not authorized. Later phases superseded the execution status: R2
+**PASSED on the target in Phase VII-A** (`f05803d`), and R3 is **conditionally authorized and in
+preparation in Phase VII-B** (not executed). The dispositions below describe the state at the end
+of Phase VI-E and are retained as history. No production mutation was performed in this phase.
+PR #1 remains draft and unmerged; no tag or release was published.
 
 ## 1. Deliverable index
 
@@ -29,10 +31,10 @@ draft and unmerged; no tag or release was published.
 | R1 dataplane | **PASS** — A1 20/20+10/10, B 0/20+10/10, A2 20/20+10/10, exact deletion verified, all cleanup layers pass, invariants unchanged |
 | R1 orchestration | **FAIL, kept separate** — foreground cap then SIGPIPE (rc=141) after every stage completed; the original adapter result and the Phase VI-C failure are preserved unmodified |
 | R2 implementation | **PASS off-device** — adapter, install, cleanup, 22/0 regression tests; the timing model was corrected in Phase VI-F to 73.5 s + 15 s = 88.5 s against the 90 s device deadline (the earlier 97 s vs 120 s comparison is superseded) |
-| R2 execution | **NOT EXECUTED** — no authorization record, no usable device credential, VI-D lab VXLAN absent |
+| R2 execution | **NOT EXECUTED at VI-E** — later **PASS on target** in Phase VII-A (`f05803d`); see `docs/phase-vii-a/REPORT.md` |
 | Compatibility boundary | **PASS at activation / NOT ENFORCEABLE at runtime** — G1d stays release-blocking pending explicit maintainer acceptance or an authorized mechanism |
 | Request C | **REFINED, NOT AUTHORIZED** — proc/hook relationship and bound-flow bypass now source-backed; commit/restart/reboot remains unestablished |
-| R3 | **NOT AUTHORIZED** — narrow request prepared only |
+| R3 | **NOT AUTHORIZED at VI-E** — later conditionally authorized and in preparation in Phase VII-B; not executed; see `docs/phase-vii-b/design.md` |
 
 ## 3. Commits and CI
 
