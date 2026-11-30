@@ -19,22 +19,28 @@ Five enforcement points were wall-clock based:
 
 ## 2. Implemented design
 
-At the mutation boundary the adapter reads the target's `/proc/uptime` and records:
+At the mutation boundary the adapter reads the target's `/proc/uptime` and records the split
+Phase VII-A schedule:
 
 ```
-BOUNDARY_UPTIME   target monotonic seconds at the boundary
-DEADLINE_UPTIME   BOUNDARY_UPTIME + DEADLINE
+BOUNDARY_UPTIME    target monotonic seconds at the boundary
+CUTOFF_UPTIME      BOUNDARY_UPTIME + 110   installer admission cutoff
+WATCHDOG_UPTIME    BOUNDARY_UPTIME + 120   watchdog activation
+DEADLINE_UPTIME    BOUNDARY_UPTIME + 210   verified-absence / lateness deadline
+FINAL_BOUNDARY     BOUNDARY_UPTIME + 240   final authorization boundary
 ```
+
 
 The UTC `BOUNDARY_EPOCH`, `DEADLINE_EPOCH` and `DEADLINE_UTC` are retained in
 `mutation-boundary.json` and the evidence log.
 
-* **Installer admission** (`r2-install.sh`): `DEADLINE_UPTIME` is authoritative; a value at or
+* **Installer admission** (`r2-install.sh`): `CUTOFF_UPTIME` is authoritative; a value at or
   beyond it is refused (`exit 5`), and an unreadable monotonic clock is a refusal, not a UTC
   fallback. UTC is a fail-closed secondary bound at admission.
-* **Watchdog offset** (`r2-canary.sh`): `left = DEADLINE_UPTIME - device_uptime_now - 2`. The
+* **Watchdog offset** (`r2-canary.sh`): `left = WATCHDOG_UPTIME - device_uptime_now - 2`. The
   timer is therefore independent of both the controller and target wall clocks. A monotonic value
-  below `BOUNDARY_UPTIME` (a reboot reset) refuses to arm.
+  below `BOUNDARY_UPTIME` (a reboot reset) refuses to arm. The 210 s value is the absence deadline,
+  not the watchdog start.
 * **Recovery wrapper** (`r2-recover.sh`): lateness is `attempt_mono >= DEADLINE_UPTIME`; a value
   below `BOUNDARY_UPTIME` is a reset and is recorded as late (fail-closed) while recovery still
   proceeds. A missing monotonic clock falls back to UTC with a recorded warning. Per-attempt
@@ -44,9 +50,11 @@ The UTC `BOUNDARY_EPOCH`, `DEADLINE_EPOCH` and `DEADLINE_UTC` are retained in
   a failure even if the UTC fallback would look early.
 * **Bounds:** the adapter passes the reviewed **12 s cleanup / 8 s verify** bounds explicitly
   (3 attempts, 2 s apart); the wrapper defaults remain 20 s/10 s for direct callers.
-* **Timing model:** the boundary, arming and post-recovery reads add three target clock reads
-  (about 4.2 s at the measured 1.4 s round trip); the default model is 28 post-boundary round
-  trips (25 + 3). R2 must re-measure these reads in preflight.
+* **Timing model:** the boundary, arming and post-recovery reads add three target clock reads;
+  the default model is 28 post-boundary round trips (25 + 3), measured SSH latency ~840 ms. The
+  240 s split schedule is: normal model 78 s + 15 s margin <= 110 s cutoff; watchdog 120 s +
+  85 s recovery budget = 205 s <= 210 s absence; 210 s + 30 s teardown = 240 s final boundary.
+  A run finishing after the final boundary records `deadline_breach`.
 
 ## 3. Tests
 

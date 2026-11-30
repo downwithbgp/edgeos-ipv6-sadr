@@ -3,9 +3,9 @@
     "qualification/adapters/r1-canary.sh": "9e6ed7266ad9e57ddc5e1353815098fe50c63e7ec339ac00410413fd17adb134",
     "qualification/adapters/r1-cleanup.sh": "3c329ca6b3dcd20e98f9a0dc0adff37db84c9a533954fadd18f70f5f84040c81",
     "qualification/adapters/r1-install.sh": "dc5e4e4d26f1c5a4d528d50a98de0d1e297b85459709b30cbc85f6b7ffcd678f",
-    "qualification/adapters/r2-canary.sh": "9f04c824f3e72feca0e2d0b4c14f67b6ebfbcd4472fac14a297f6044c0098a1b",
+    "qualification/adapters/r2-canary.sh": "3e56c0c4627a3b4797fd50e7c708f161578ac8d048ff337e14de38cdf29d56a9",
     "qualification/adapters/r2-cleanup.sh": "1fe49ceee5028f5ea59e329fb6370c0a425dd0cd3de776709cd636c2ed5e3bf4",
-    "qualification/adapters/r2-install.sh": "e01fe02a1c8395990e01f86ff80b596f2fdea270220974247acd25b8231fc5f8",
+    "qualification/adapters/r2-install.sh": "04936146966d150ed84b06d7e432a2fda5e5989b7a75405ad92e9c6fbd351771",
     "qualification/adapters/r2-recover.sh": "5dbf22106e83a84ea6338ca6bf5e67d190353dd2922ac1bbc829e8e61efccac8",
     "qualification/adapters/r2-verify-clean.sh": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
     "qualification/authorization.py": "23d398974ad222ca43d01370e9fd7c2066e1d3b79cb26a1fb442345604ba55ba",
@@ -18,7 +18,7 @@
     "qualification/report.py": "a6b8be4f9cf612e913d0931a4748e35487cdc456df22758805f90543ba68618f",
     "qualification/run.sh": "c027fa04ec9195f430729bd50b40d41ce71a7a909bfb1e591fe581a4aa1d5a11"
   },
-  "generated_utc": "2026-11-30T19:42:32Z",
-  "manifest_sha256": "5d96420946d8986c6414a9b9bebb6f1aac1e695eab88f17bc9de372ae9719968",
+  "generated_utc": "2026-11-30T20:25:49Z",
+  "manifest_sha256": "40bc091e3900e9d81b66e29b2b635e6c786d534759318ae4aa8392713f023c9b",
   "schema": 1
 }

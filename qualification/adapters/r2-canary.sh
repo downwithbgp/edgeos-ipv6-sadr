@@ -147,23 +147,31 @@ trap '' PIPE
 # only the remaining 28 are charged separately here. The three added reads are
 # the boundary, arming and post-recovery monotonic clock reads.
 #
-# Window relationship, resolved explicitly so the margin is neither doubled nor
-# omitted:
-#   MAXDUR            180 s  Phase VI-G production mutation window (authorization)
-#   DEADLINE = MAXDUR-30 = 150 s  device watchdog horizon measured from the
-#                              mutation boundary; the 30 s difference is the
-#                              post-timer controller reserve, not a margin
-#   RECOVERY_MARGIN    15 s  must fit INSIDE DEADLINE
-# The gate below therefore requires model + margin <= DEADLINE. The timer is
-# armed after deployment with the remaining time to DEADLINE_UPTIME (minus a
-# 2 s scheduling allowance), so recovery starts no later than DEADLINE after
-# the boundary even though the timer is armed later.
+# Window relationship for the Phase VII-A 240 s authorization, resolved
+# explicitly so no margin is doubled or omitted:
+#   MAXDUR               240 s  final authorization boundary
+#   MUTATION_CUTOFF      110 s  last admitted install (installer cutoff)
+#   WATCHDOG_START       120 s  watchdog activation, not the 210 s value
+#   ABSENCE_DEADLINE     210 s  verified-absence / lateness deadline
+#   RECOVERY_BUDGET       85 s  conservative 3-attempt recovery + overhead
+#   TEARDOWN_RESERVE      30 s  final controller reserve inside 240 s
+#   RECOVERY_MARGIN       15 s  normal-sequence margin before the cutoff
+# The installer receives CUTOFF_*; the recovery wrapper receives DEADLINE_*
+# (the absence deadline); the timer offset is computed from WATCHDOG_UPTIME.
+# The gate below requires model + margin <= MUTATION_CUTOFF and
+# WATCHDOG_START + RECOVERY_BUDGET <= ABSENCE_DEADLINE, with
+# ABSENCE_DEADLINE + TEARDOWN_RESERVE <= MAXDUR.
 ROUND_TRIP_SECONDS=${SADR_QUAL_ROUND_TRIP_SECONDS:-1.4}
 RECOVERY_MARGIN=${SADR_QUAL_RECOVERY_MARGIN:-15}
 BOUNDARY_ROUND_TRIPS=${SADR_QUAL_BOUNDARY_ROUND_TRIPS:-28}
 DEPLOY_SECONDS=${SADR_QUAL_DEPLOY_SECONDS:-11}
 TEARDOWN_SECONDS=${SADR_QUAL_TEARDOWN_SECONDS:-8}
 LOCAL_SECONDS=${SADR_QUAL_LOCAL_SECONDS:-2}
+MUTATION_CUTOFF=${SADR_QUAL_MUTATION_CUTOFF_SECONDS:-110}
+WATCHDOG_START=${SADR_QUAL_WATCHDOG_START_SECONDS:-120}
+ABSENCE_DEADLINE=${SADR_QUAL_ABSENCE_DEADLINE_SECONDS:-210}
+RECOVERY_BUDGET=${SADR_QUAL_RECOVERY_BUDGET_SECONDS:-85}
+TEARDOWN_RESERVE=${SADR_QUAL_TEARDOWN_RESERVE_SECONDS:-30}
 
 # phase_seconds: one probe phase sends MATCH_N matching and CONTROL_N control
 # datagrams concurrently, then settles. No SSH is involved.
@@ -186,7 +194,8 @@ r2_timing_model() { # prints "<seconds> <breakdown>"
 r2_timing_model_text() { r2_timing_model; }
 
 # timing_window / timing_required: the model plus the recovery margin must fit
-# the window the router actually enforces, DEADLINE, not MAXDUR.
+# before the mutation-admission cutoff, so normal execution finishes before the
+# watchdog start. The absence deadline and final boundary are separate.
 timing_window() { r2_timing_model | awk '{print $1;}'; }
 timing_required() { printf '%s\n' "$(( $(timing_window) + RECOVERY_MARGIN ))"; }
 
@@ -202,6 +211,7 @@ R2 plan (no device contact, no local change):
                  or VXLAN tunnel, rules 10410-10414, table 41913
   probes:        A-F, $MATCH_N matching + $CONTROL_N control per phase, interval ${INTERVAL}s
   timing model:  $(r2_timing_model_text)
+  schedule:      cutoff ${MUTATION_CUTOFF}s, watchdog ${WATCHDOG_START}s, absence ${ABSENCE_DEADLINE}s, final ${MAXDUR:-<unset>}s, recovery budget ${RECOVERY_BUDGET}s, teardown reserve ${TEARDOWN_RESERVE}s
   limits:        max ${MAXDUR:-<unset>}s, not_after ${NOT_AFTER:-<unset>}
 EOF
     exit 0
@@ -257,6 +267,13 @@ RUNDIR=""
 DEADLINE=0
 DEADLINE_EPOCH=0
 DEADLINE_UPTIME=0
+CUTOFF_EPOCH=0
+CUTOFF_UPTIME=0
+WATCHDOG_UPTIME=0
+FINAL_BOUNDARY_EPOCH=0
+CUTOFF_UTC=""
+WATCHDOG_UTC=""
+FINAL_BOUNDARY_UTC=""
 TIMER_ARMED=0
 BOUNDARY=0
 BOUNDARY_UTC=""
@@ -1001,7 +1018,7 @@ transfer() { # local remote
 
 install_step() { # step
     local out
-    out=$(rsudo_err "sh '$RUNDIR/r2-install.sh' '$1' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$DEADLINE_EPOCH' '$RUNDIR' '$DEADLINE_UPTIME'") ||
+    out=$(rsudo_err "sh '$RUNDIR/r2-install.sh' '$1' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$CUTOFF_EPOCH' '$RUNDIR' '$CUTOFF_UPTIME'") ||
         fail device_mutation "device-local install of '$1' refused or failed: $out"
     TS_LAST_MUTATION_UTC=$(utc)
 }
@@ -1020,13 +1037,15 @@ arm_timer() {
         fail device_mutation "device monotonic clock unavailable; refusing to arm recovery"
     [ "$now_mono" -ge "$BOUNDARY_UPTIME" ] ||
         fail device_mutation "device monotonic clock moved backwards (reboot?); refusing to arm recovery"
+    [ "$WATCHDOG_UPTIME" -gt 0 ] ||
+        fail device_mutation "device watchdog start unavailable; refusing to arm recovery"
     [ "$DEADLINE_UPTIME" -gt 0 ] ||
-        fail device_mutation "device monotonic deadline unavailable; refusing to arm recovery"
-    # The offset is derived from the target monotonic clock, not from the
-    # controller wall clock, so a clock step on either side cannot delay the
-    # watchdog beyond the authorized horizon.
-    left=$((DEADLINE_UPTIME - now_mono - 2))
-    [ "$left" -ge 60 ] || fail device_mutation "only ${left}s remain to the device deadline; refusing to arm recovery"
+        fail device_mutation "device absence deadline unavailable; refusing to arm recovery"
+    # The offset is derived from the target monotonic clock and the dedicated
+    # watchdog-start point, not from the controller wall clock or the absence
+    # deadline. This leaves the whole bounded recovery budget before 210 s.
+    left=$((WATCHDOG_UPTIME - now_mono - 2))
+    [ "$left" -ge 60 ] || fail device_mutation "only ${left}s remain to the watchdog start; refusing to arm recovery"
     arm_out=$(rsudo_err "systemd-run --unit=sadr-r2-cleanup --on-active=$left --timer-property=AccuracySec=1s /bin/sh '$RUNDIR/r2-recover.sh' '$SELECTOR' '$LOOKUP_PREF' '$TERMINAL_PREF' '$TABLE' '$DEST' '$PROVIDER_VIA' '$PREFIX_IF' '$RUNDIR/cleanup.log' '$RUNDIR' '$DEADLINE_EPOCH' 3 2 12 8 '$DEADLINE_UPTIME' '$BOUNDARY_UPTIME'") ||
         fail device_mutation "device timer could not be armed: $arm_out"
     TIMER_ARMED=1
@@ -1034,7 +1053,7 @@ arm_timer() {
     [ "$state" = "active" ] || fail device_mutation "device cleanup timer is not active ($state)"
     TS_WATCHDOG_ARMED_UTC=$(utc)
     TIMER_ACCURACY=$(rssh "systemctl show sadr-r2-cleanup.timer -p AccuracyUSec" 2>/dev/null | cut -d= -f2 || true)
-    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s deadline=$DEADLINE_UTC deadline_mono=$DEADLINE_UPTIME armed=$TS_WATCHDOG_ARMED_UTC"
+    say "timer active accuracy=$TIMER_ACCURACY fires_in=${left}s watchdog=$WATCHDOG_UTC watchdog_mono=$WATCHDOG_UPTIME absence=$DEADLINE_UTC absence_mono=$DEADLINE_UPTIME armed=$TS_WATCHDOG_ARMED_UTC"
 }
 
 # ---- Stage B: provider-table selection --------------------------------------
@@ -1895,6 +1914,38 @@ PY
     fi
 }
 
+# The final authorization boundary is a hard limit: a run that finishes after
+# it is a qualification failure even when cleanup and recovery succeeded.
+final_boundary_check() {
+    [ "$BOUNDARY" -eq 1 ] || return 0
+    [ "$FINAL_BOUNDARY_EPOCH" -gt 0 ] || return 0
+    local now_epoch now_mono mono_limit mono_over over
+    now_epoch=$(date -u +%s)
+    now_mono=$(device_mono) || now_mono=0
+    mono_limit=$((BOUNDARY_UPTIME + MAXDUR))
+    over=0
+    if [ "$now_epoch" -gt "$FINAL_BOUNDARY_EPOCH" ]; then
+        over=$((now_epoch - FINAL_BOUNDARY_EPOCH))
+    fi
+    if [ "$now_mono" -gt 0 ] && [ "$now_mono" -gt "$mono_limit" ]; then
+        mono_over=$((now_mono - mono_limit))
+        [ "$mono_over" -gt "$over" ] && over=$mono_over
+    fi
+    if [ "$over" -gt 0 ]; then
+        DEADLINE_BREACH_SECONDS=$over
+        if [ "$RESULT_STATUS" != "fail" ]; then
+            RESULT_STATUS=fail
+            RESULT_CLASS=deadline_breach
+            RESULT_MESSAGE="run finished ${over}s after the final authorization boundary (${FINAL_BOUNDARY_UTC})"
+            EXPERIMENT_STATUS=fail
+            say "DEADLINE: $RESULT_MESSAGE"
+        else
+            say "DEADLINE: final boundary overrun ${over}s (earlier failure retained)"
+        fi
+    fi
+    return 0
+}
+
 on_exit() {
     local rc=$?
     local failed_stage=$CURRENT_STAGE
@@ -1905,6 +1956,7 @@ on_exit() {
         teardown_device || true
     fi
     cleanup_local
+    final_boundary_check || true
     local cleanup_status=pass
     local cleanup_detail="device=${DEVICE_CLEANUP_STATUS}; local=${LOCAL_CLEANUP_STATUS}; recovery=${RECOVERY_STATE}"
     if [ "$LOCAL_CLEANUP_STATUS" != "pass" ]; then cleanup_status=fail; fi
@@ -1961,7 +2013,7 @@ if [ "$MODE" = "execute" ]; then
         fail harness "incomplete harness authorization environment"
     fi
 else
-    MAXDUR=${MAXDUR:-180}
+    MAXDUR=${MAXDUR:-240}
 fi
 printf '%s' "$SELECTOR" | grep -Eq '^[0-9a-f:]+$' || fail harness "invalid selector: $SELECTOR"
 printf '%s' "$LOOKUP_PREF" | grep -Eq '^[0-9]+$' || fail harness "invalid lookup priority: $LOOKUP_PREF"
@@ -1989,6 +2041,11 @@ printf '%s' "$CONTROLLER_DEADLINE" | grep -Eq '^[0-9]+$' || fail harness "invali
 if [ "$CONTROLLER_DEADLINE" -lt 60 ] || [ "$CONTROLLER_DEADLINE" -gt 3600 ]; then
     fail harness "controller deadline out of range: $CONTROLLER_DEADLINE"
 fi
+printf '%s' "$MUTATION_CUTOFF" | grep -Eq '^[0-9]+$' || fail harness "invalid mutation cutoff"
+printf '%s' "$WATCHDOG_START" | grep -Eq '^[0-9]+$' || fail harness "invalid watchdog start"
+printf '%s' "$ABSENCE_DEADLINE" | grep -Eq '^[0-9]+$' || fail harness "invalid absence deadline"
+printf '%s' "$RECOVERY_BUDGET" | grep -Eq '^[0-9]+$' || fail harness "invalid recovery budget"
+printf '%s' "$TEARDOWN_RESERVE" | grep -Eq '^[0-9]+$' || fail harness "invalid teardown reserve"
 printf '%s' "$FINGERPRINT" | grep -Eq '^[0-9a-f]{64}$' || fail harness "invalid device fingerprint"
 if [ -n "$ADAPTER_SHA" ]; then
     [ "$(sha256sum "$0" | awk '{print $1}')" = "$ADAPTER_SHA" ] || fail harness "adapter hash mismatch"
@@ -2024,12 +2081,30 @@ if [ "$MODE" = "execute" ]; then
     not_after_epoch=$(date -u -d "$NOT_AFTER" +%s 2>/dev/null) || fail harness "invalid not_after"
     remaining=$((not_after_epoch - now))
     [ "$remaining" -ge $((MAXDUR + 30)) ] || fail harness "authorization expires too soon"
-    DEADLINE=$((MAXDUR - 30))
+    DEADLINE=$ABSENCE_DEADLINE
     [ "$DEADLINE" -ge 60 ] || fail harness "authorization window too small for a cleanup margin"
     if [ $((remaining - 15)) -lt "$DEADLINE" ]; then DEADLINE=$((remaining - 15)); fi
     [ "$DEADLINE" -ge 60 ] || fail harness "remaining authorization window too small"
+    ABSENCE_DEADLINE=$DEADLINE
 else
     DEADLINE=$MAXDUR
+fi
+
+# The split schedule must fit before any mutation: normal execution before the
+# mutation cutoff, the full bounded recovery before the absence deadline, and
+# the absence deadline plus teardown inside the 240 s authorization.
+if [ "$MODE" = "execute" ]; then
+    [ "$MUTATION_CUTOFF" -ge 20 ] || fail harness "mutation cutoff too small"
+    [ "$MUTATION_CUTOFF" -lt "$WATCHDOG_START" ] ||
+        fail harness "mutation cutoff ${MUTATION_CUTOFF}s must precede the watchdog start ${WATCHDOG_START}s"
+    [ "$WATCHDOG_START" -lt "$ABSENCE_DEADLINE" ] ||
+        fail harness "watchdog start ${WATCHDOG_START}s must precede the absence deadline ${ABSENCE_DEADLINE}s"
+    [ "$ABSENCE_DEADLINE" -le "$MAXDUR" ] ||
+        fail harness "absence deadline ${ABSENCE_DEADLINE}s exceeds the ${MAXDUR}s authorization window"
+    [ $((ABSENCE_DEADLINE + TEARDOWN_RESERVE)) -le "$MAXDUR" ] ||
+        fail harness "absence deadline ${ABSENCE_DEADLINE}s plus teardown reserve ${TEARDOWN_RESERVE}s exceeds the ${MAXDUR}s authorization window"
+    [ $((WATCHDOG_START + RECOVERY_BUDGET)) -le "$ABSENCE_DEADLINE" ] ||
+        fail harness "watchdog start ${WATCHDOG_START}s plus recovery budget ${RECOVERY_BUDGET}s cannot complete before the ${ABSENCE_DEADLINE}s absence deadline"
 fi
 
 # The controller deadline bounds the whole run. The device timer independently
@@ -2042,10 +2117,10 @@ required_budget=$((DEADLINE + 2 * $(phase_seconds) + 30))
 # authorized production mutation window BEFORE any mutation is performed. If it
 # does not, refuse and return a duration or experiment-splitting request rather
 # than compressing safety checks to meet the deadline.
-if [ "$MODE" = "execute" ] || [ "$MODE" = "baseline" ]; then
+if [ "$MODE" = "execute" ]; then
     timing_need=$(timing_required)
-    if [ "$DEADLINE" -lt "$timing_need" ]; then
-        fail harness "the R2 sequence needs ${timing_need}s (model $(timing_window)s + ${RECOVERY_MARGIN}s recovery margin) but the router-enforced window is ${DEADLINE}s (MAXDUR ${MAXDUR}s minus the 30s cleanup reserve); return a duration or experiment-splitting request"
+    if [ "$MUTATION_CUTOFF" -lt "$timing_need" ]; then
+        fail harness "the R2 sequence needs ${timing_need}s (model $(timing_window)s + ${RECOVERY_MARGIN}s margin) but the mutation cutoff is ${MUTATION_CUTOFF}s (watchdog ${WATCHDOG_START}s, absence ${ABSENCE_DEADLINE}s, final ${MAXDUR}s); return a duration or experiment-splitting request"
     fi
 fi
 
@@ -2073,12 +2148,20 @@ execute_stages() {
     DEADLINE_EPOCH=$((BOUNDARY_EPOCH + DEADLINE))
     DEADLINE_UPTIME=$((BOUNDARY_UPTIME + DEADLINE))
     DEADLINE_UTC=$(date -u -d "@$DEADLINE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
-    printf '{"crossed_utc":"%s","deadline_utc":"%s","deadline_epoch":%s,"boundary_uptime":%s,"deadline_uptime":%s,"test_id":"%s","selector":"%s","lookup_pref":%s,"terminal_pref":%s,"table":%s}\n' \
+    CUTOFF_EPOCH=$((BOUNDARY_EPOCH + MUTATION_CUTOFF))
+    CUTOFF_UPTIME=$((BOUNDARY_UPTIME + MUTATION_CUTOFF))
+    CUTOFF_UTC=$(date -u -d "@$CUTOFF_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+    WATCHDOG_UPTIME=$((BOUNDARY_UPTIME + WATCHDOG_START))
+    WATCHDOG_UTC=$(date -u -d "@$((BOUNDARY_EPOCH + WATCHDOG_START))" +%Y-%m-%dT%H:%M:%SZ)
+    FINAL_BOUNDARY_EPOCH=$((BOUNDARY_EPOCH + MAXDUR))
+    FINAL_BOUNDARY_UTC=$(date -u -d "@$FINAL_BOUNDARY_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"crossed_utc":"%s","deadline_utc":"%s","deadline_epoch":%s,"boundary_uptime":%s,"deadline_uptime":%s,"mutation_cutoff_utc":"%s","mutation_cutoff_epoch":%s,"mutation_cutoff_uptime":%s,"watchdog_start_utc":"%s","watchdog_start_uptime":%s,"final_boundary_utc":"%s","final_boundary_epoch":%s,"test_id":"%s","selector":"%s","lookup_pref":%s,"terminal_pref":%s,"table":%s}\n' \
         "$BOUNDARY_UTC" "$DEADLINE_UTC" "$DEADLINE_EPOCH" "$BOUNDARY_UPTIME" "$DEADLINE_UPTIME" \
-        "$TEST_ID" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" \
+        "$CUTOFF_UTC" "$CUTOFF_EPOCH" "$CUTOFF_UPTIME" "$WATCHDOG_UTC" "$WATCHDOG_UPTIME" \
+        "$FINAL_BOUNDARY_UTC" "$FINAL_BOUNDARY_EPOCH" "$TEST_ID" "$SELECTOR" "$LOOKUP_PREF" "$TERMINAL_PREF" "$TABLE" \
         >"$OUT/mutation-boundary.json.tmp"
     mv "$OUT/mutation-boundary.json.tmp" "$OUT/mutation-boundary.json"
-    stage_done boundary pass "authorization consumed at $BOUNDARY_UTC; device deadline $DEADLINE_UTC (monotonic $DEADLINE_UPTIME); deployment begins"
+    stage_done boundary pass "authorization consumed at $BOUNDARY_UTC; cutoff $CUTOFF_UTC; watchdog $WATCHDOG_UTC; absence deadline $DEADLINE_UTC; final boundary $FINAL_BOUNDARY_UTC; deployment begins"
     deploy_runtime
     arm_timer
     stage_b

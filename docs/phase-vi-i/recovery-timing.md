@@ -35,20 +35,23 @@ Watchdog activation at **+10 s** from the rule install. Attempt bounds 12 s clea
 leaving **~44 s** inside the window for manual intervention. Measured single-attempt time is 2 s, so
 the normal case completes near +14 s.
 
-**Full R2 (180 s mutation window).**
-Model: ~83 s (deployment 11 s + five probe phases + 28 round trips at 1.4 s + teardown 8 s + local
-2 s + 15 s recovery margin). Adding the bounded-recovery worst case: 66 s with the 12 s/8 s bounds →
-~149 s, leaving ~31 s. The adapter now passes the 12 s/8 s bounds explicitly; the wrapper defaults
-remain 20 s/10 s for direct callers. With those defaults the worst case would be 96 s → ~179 s,
-i.e. no usable margin. **Recommendation:** keep 180 s and the 12 s/8 s bounds for R2; the
-alternative is a revised duration of 240 s. Shortening verification or recovery is not proposed.
+**Full R2 (240 s mutation window, Phase VII-A split schedule).**
+Measured preflight: SSH true median ~840 ms, rule read ~824 ms, batched read ~946 ms; standalone
+baseline stage A 4 s, target preflight 16 s. Model: ~78 s (deployment 11 s + five probe phases +
+28 round trips at 1.4 s + teardown 8 s + local 2 s) with a 15 s normal margin, fitting before the
+110 s mutation cutoff. Watchdog activation is 120 s; the 12 s/8 s worst-case recovery is 64 s and
+the conservative budget including overhead is 85 s, so verified absence is due by 205 s and the
+210 s absence deadline is supported. The final 30 s is the teardown reserve inside 240 s. A run
+finishing after the final boundary records `deadline_breach`. Shortening verification or recovery
+to fit is not proposed.
 
 ## Monotonic enforcement — implemented
 
 `/proc/uptime` is available on the target. At the mutation boundary the adapter reads the target
-monotonic second count and sets `DEADLINE_UPTIME = boundary_uptime + DEADLINE`. Installer admission,
-the watchdog offset, the recovery wrapper's lateness classification and the controller's
-late-recovery verdict all use that monotonic horizon. UTC remains the audit form; it is a fail-closed
+monotonic second count and sets `CUTOFF_UPTIME = boundary + 110`, `WATCHDOG_UPTIME = boundary + 120`,
+`DEADLINE_UPTIME = boundary + 210` (verified-absence) and the final boundary at `boundary + 240`.
+Installer admission uses `CUTOFF_UPTIME`; the watchdog offset uses `WATCHDOG_UPTIME`; the recovery
+wrapper's lateness classification and the controller's late-recovery verdict use `DEADLINE_UPTIME`. UTC remains the audit form; it is a fail-closed
 secondary bound at installer admission and the fallback for lateness when the monotonic clock is
 unreadable, but it is not a bound for the watchdog offset or the monotonic lateness comparison. The
 controller's own execution limit is measured from `/proc/uptime`, not bash `SECONDS`. A monotonic

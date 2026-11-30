@@ -1,0 +1,142 @@
+{
+  "schema": "sadr-qualification-authorization/1",
+  "record_kind": "unsigned-candidate",
+  "status": "candidate",
+  "activated": false,
+  "phase": "VI-I",
+  "note": "UNSIGNED CANDIDATE ONLY. This record is not an authorization and must not be activated, consumed, copied into a grant, or used to execute anything on the production ER-X. It supersedes docs/r2-authorization-vii-candidate.json, which is bound to the pre-monotonic manifest and must not be reused. No not_before/not_after window is set because no execution is authorized.",
+  "candidate_for": "a future R2 provider-table recovery qualification on the identified production ER-X, if and when the maintainer signs a separate authorization",
+  "authorization_reference": "none - unsigned candidate, not granted",
+  "approved_resource_manifest": "docs/phase-vi-e/r2-request.md section 2 (unchanged approved envelope, exactly these objects)",
+  "device_id": "Ubiquiti EdgeRouter",
+  "device_fingerprint": "0896090dabbf415be33b51fe09e1edad5605e65febb95db9293bbe6b2d667440",
+  "observed_device_identity": "EdgeRouter.ER-e50.v3.0.1.5862409.250924.1407 / 4.14.54-UBNT / systemd 232",
+  "profile": "canary",
+  "target_class": "production",
+  "test_ids": [
+    "R2-provider-table"
+  ],
+  "max_duration_seconds": 240,
+  "device_deadline_seconds": 210,
+  "controller_reserve_seconds": 30,
+  "approved_mutation_scope": "synthetic source fd42:901::a1/128; provider table 10001; lookup rule from fd42:901::a1 lookup 10001 pref 21030; terminal rule from fd42:901::a1 unreachable pref 21031; one unicast route fd42:900::a2/128 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 in table 10001; one unreachable default metric 4096 proto 194 in table 10001; maximum mutation window 240 s including cleanup; no main-table, table 10000, second provider table, interface, firewall, offload, package, BGP, table 41913 or rules 10410-10414 change",
+  "recovery": "device-local systemd-run watchdog scheduled at 120 s from the mutation boundary using the target monotonic clock; the 210 s value is the verified-absence/lateness deadline, not the watchdog start; bounded recovery uses the reviewed r2-recover.sh: at most 3 attempts, 2 s apart, 12 s cleanup and 8 s verify bounds per attempt, stopping on positively verified absence, closed window retained, foreign objects refused as intervention, runtime and per-attempt evidence retained on exhaustion; the verdict requires both the device-local --verify and the independent verifier; a late-but-verified recovery is a qualification failure (deadline_breach) while recovery still completes; no automatic experiment retry; a reset/reboot is fail-closed",
+  "artifact_sha256": "",
+  "adapter_sha256": "3e56c0c4627a3b4797fd50e7c708f161578ac8d048ff337e14de38cdf29d56a9",
+  "cleanup_sha256": "1fe49ceee5028f5ea59e329fb6370c0a425dd0cd3de776709cd636c2ed5e3bf4",
+  "install_sha256": "04936146966d150ed84b06d7e432a2fda5e5989b7a75405ad92e9c6fbd351771",
+  "recover_sha256": "5dbf22106e83a84ea6338ca6bf5e67d190353dd2922ac1bbc829e8e61efccac8",
+  "verifier_sha256": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
+  "execution_manifest": "docs/r1-execution-manifest.json",
+  "execution_manifest_sha256": "40bc091e3900e9d81b66e29b2b635e6c786d534759318ae4aa8392713f023c9b",
+  "topology": "production ER-X over the existing permitted lab VXLAN vxlan900/vxlan900c; explicit controller interface/gateway override; no firewall change",
+  "topology_revalidation": {
+    "observed_utc": "2026-11-30T19:50Z",
+    "device_identity": "matches the frozen candidate; kernel 4.14.54-UBNT; systemd 232",
+    "rules": "7 total; 5 protected at 10410-10414; 0 at 21030/21031",
+    "selector": "fd42:901::a1 absent from rules and routes",
+    "table_10001": "empty",
+    "table_41913": "2 routes via vxlan41913",
+    "lab_vxlan": "vxlan900/vxlan900c reachable; fd42:900::1 and fd42:900::2",
+    "sadr_units_runtime": "none",
+    "exclusive_lock": "free at readiness"
+  },
+  "target_recovery_qualification": {
+    "staffed_re_run": {
+      "result": "PASS",
+      "rule_verified_utc": "2026-11-30T19:50:20Z",
+      "controller_killed_utc": "2026-11-30T19:50:21Z",
+      "absence_verified_utc": "2026-11-30T19:50:31Z",
+      "attempts": "1/3",
+      "last_attempt": "cleanup_rc=0 verify_rc=0 late=0 elapsed=2s elapsed_source=monotonic",
+      "independent_verifier_rc": 0,
+      "delayed_install_rc": 4,
+      "before_after_diffs": "empty",
+      "operator_session": "established before and after; still logged in",
+      "recovery_log_sha256": "40f227823f9d350dea2e3efbdf39a1501935237c95430841472a08675f52c7b0",
+      "cleanup_log_sha256": "e3f494587882bfcb5c76e5fbc65b76fe89244dce251fb4dc11d62aada80d44b4"
+    },
+    "first_run": {
+      "result": "automatic recovery PASS; readiness deviation",
+      "rule_verified_utc": "2026-11-30T19:37:38Z",
+      "absence_verified_utc": "2026-11-30T19:37:48Z",
+      "deviation": "the independent operator session ended at 19:33Z, before the mutation; the run is retained as technically passing but is superseded by the staffed re-run",
+      "recovery_log_sha256": "9933c7b618477ebf62235ee8421d8fa3cbdbdccf75727ca84db2ef9551e4b44d",
+      "cleanup_log_sha256": "87e76f0602db8a4184998018ad035dab8c9aed43961a6cec28b5936f6966addf"
+    }
+  },
+  "qualification_gates_met_offdevice": {
+    "real_kernel_A_to_F": "PASS",
+    "failure_injection_matrix": "28/28 PASS, each verdict verified by independent plain-kernel reads",
+    "controller_loss_watchdog": "3/3 PASS",
+    "independent_review": "completed; should-fix findings on reset handling, timing-model reads and evidence labeling fixed and re-tested",
+    "target_read_only_survey": "completed",
+    "target_watchdog_rehearsal": "PASS",
+    "execution_manifest": "5d96420946d8986c6414a9b9bebb6f1aac1e695eab88f17bc9de372ae9719968",
+    "single_rule_target_recovery": "PASS (staffed re-run; first run retained as technically passing with a readiness deviation)",
+    "timing_preflight": "PASS - SSH true median ~840 ms, rule read median ~824 ms, batched read median ~946 ms; standalone baseline stage A 4 s, target preflight 16 s; model+margin 93 s <= cutoff 110 s; watchdog 120 s + 85 s recovery budget = 205 s <= 210 s; final boundary 240 s"
+  },
+  "not_qualified": [
+    "R2 itself has not been executed; no R2 authorization is active.",
+    "ribd/nsm behaviour under the R2 RPDB mutation remains unverified (no R2 mutation performed).",
+    "Timer accuracy under production load beyond AccuracySec=1s remains unmeasured.",
+    "The 240 s R2 envelope is a proposal: the preflight must measure the boundary, arming and verdict clock reads and re-check the timing model before crossing the mutation boundary.",
+    "The first single-rule canary run had a readiness deviation (the independent operator session ended before the mutation); it is superseded by the staffed re-run and is not counted as the qualifying run."
+  ],
+  "timing_policy": "not set. A future grant must set not_before to the execution initiation, not_after = not_before + 600 s, a maximum 240 s mutation window including cleanup, a mutation-admission cutoff at 110 s, watchdog activation at 120 s, a 210 s verified-absence deadline, an 85 s conservative recovery budget and a 30 s teardown reserve. The preflight must re-measure SSH latency, read-back and probe duration and account for the three added target clock reads. Deadlines are never extended; no unattended execution.",
+  "consumption_policy": "not applicable - this record cannot be consumed. A future grant is consumed at the first production mutation or deployment of privileged temporary router-side infrastructure; strictly non-mutating preflight failures do not consume it.",
+  "production_state_untouched": "no R2 or R3 execution, no package installation, no production migration, no firewall/HWNAT/FOE/BGP/VXLAN/FRR/EVPN change, no reboot; table 41913 and rules 10410-10414 were never touched; the canary's exact rule was installed and removed by the device-local watchdog and verified absent; PR #1 remains draft and unmerged; no tag or release.",
+  "revision_of": {
+    "path": "docs/r2-authorization-vii-post-canary-candidate.json",
+    "sha256": "5ffd86cf085d748c5c58e82262b810df96454ac7e293d8b56895679ee6d564e7"
+  },
+  "revision_note": "v2 revises only the timing schedule required by the Phase VII-A instruction section 6: the 210 s value is the verified-absence deadline, the watchdog starts at 120 s, the mutation cutoff is 110 s, the recovery budget is 85 s and the teardown reserve is 30 s inside the 240 s boundary. The resource envelope (source, table, priorities, route tuples) is unchanged from the reviewed v1, which remains at its original path and is not overwritten.",
+  "watchdog_start_seconds": 120,
+  "mutation_cutoff_seconds": 110,
+  "recovery_budget_seconds": 85,
+  "final_boundary_seconds": 240,
+  "timing_schedule": {
+    "mutation_boundary_seconds": 0,
+    "normal_execution_budget_seconds": 93,
+    "mutation_admission_cutoff_seconds": 110,
+    "watchdog_activation_seconds": 120,
+    "max_recovery_attempt_budget_seconds": 64,
+    "recovery_budget_with_overhead_seconds": 85,
+    "verified_absence_deadline_seconds": 210,
+    "runtime_teardown_reserve_seconds": 30,
+    "final_authorization_boundary_seconds": 240,
+    "measured_preflight": {
+      "ssh_true_ms": [
+        969,
+        951,
+        980,
+        954,
+        846,
+        834,
+        805,
+        800,
+        821,
+        823
+      ],
+      "rule_read_ms": [
+        814,
+        806,
+        824,
+        828,
+        844
+      ],
+      "batched_read_ms": [
+        835,
+        946,
+        890,
+        955,
+        949
+      ],
+      "baseline_stage_a_seconds": 4,
+      "baseline_target_preflight_seconds": 16,
+      "model_plus_margin_seconds": 93,
+      "fit": "93 <= 110; 120+85 = 205 <= 210; 210+30 = 240"
+    }
+  },
+  "device_deadline_meaning": "210 s is the verified-absence/lateness deadline; the watchdog activates at 120 s and the final authorization boundary is 240 s."
+}

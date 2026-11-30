@@ -591,23 +591,28 @@ else
     bad "transfer hash read is not inside the privileged shell (rsudo sudo scope)"
 fi
 
-# ---- watchdog horizon is anchored at the mutation boundary -------------------
-# Phase VI-G authorizes 180 s with a 150 s watchdog horizon from the boundary
-# and the final 30 s reserve. Arming --on-active=$DEADLINE after deployment
-# would fire late; the timer must use the remaining time to the boundary
-# deadline, derived from the target monotonic clock, with a 2 s scheduling
-# allowance. UTC is retained for audit, not for the watchdog offset.
+# ---- split schedule: cutoff, watchdog, absence deadline, final boundary ------
+# The 240 s authorization must fit: normal sequence + margin <= mutation cutoff,
+# watchdog start + recovery budget <= absence deadline, and absence + teardown
+# reserve <= 240 s. The watchdog offset is anchored on WATCHDOG_UPTIME, not on
+# the absence deadline. UTC is retained for audit.
 # shellcheck disable=SC2016 # these are literal shell patterns being matched
 if grep -Fq 'BOUNDARY_UPTIME=$(device_mono)' "$ROOT/qualification/adapters/r2-canary.sh" &&
     grep -Fq 'DEADLINE_UPTIME=$((BOUNDARY_UPTIME + DEADLINE))' "$ROOT/qualification/adapters/r2-canary.sh" &&
-    grep -Fq 'left=$((DEADLINE_UPTIME - now_mono - 2))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'CUTOFF_EPOCH=$((BOUNDARY_EPOCH + MUTATION_CUTOFF))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'WATCHDOG_UPTIME=$((BOUNDARY_UPTIME + WATCHDOG_START))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'left=$((WATCHDOG_UPTIME - now_mono - 2))' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq '[ $((WATCHDOG_START + RECOVERY_BUDGET)) -le "$ABSENCE_DEADLINE" ]' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq '[ $((ABSENCE_DEADLINE + TEARDOWN_RESERVE)) -le "$MAXDUR" ]' "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq "'\$CUTOFF_EPOCH' '\$RUNDIR' '\$CUTOFF_UPTIME'" "$ROOT/qualification/adapters/r2-canary.sh" &&
+    grep -Fq 'final_boundary_check' "$ROOT/qualification/adapters/r2-canary.sh" &&
     grep -Fq 'monotonic clock moved backwards' "$ROOT/qualification/adapters/r2-canary.sh" &&
     grep -Fq 'utc-after-monotonic-reset' "$ROOT/qualification/adapters/r2-canary.sh" &&
     grep -Fq '[ "$late_by" -gt 0 ] || late_by=1' "$ROOT/qualification/adapters/r2-canary.sh" &&
     grep -Fq -- '--on-active=$left' "$ROOT/qualification/adapters/r2-canary.sh"; then
-    ok "the device watchdog is anchored to the mutation-boundary monotonic deadline"
+    ok "the split R2 schedule is anchored on the monotonic watchdog start"
 else
-    bad "the device watchdog is not boundary-anchored on the monotonic deadline"
+    bad "the split R2 schedule or watchdog anchoring is missing"
 fi
 
 # ---- one disarm transition and an explicit RECOVERY_FAILED --------------------

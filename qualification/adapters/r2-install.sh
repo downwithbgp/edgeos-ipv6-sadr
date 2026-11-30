@@ -3,7 +3,7 @@
 # Device-local, staged installation of the R2 provider-table experiment objects.
 #
 # Every step takes the same lock as the cleanup script, refuses to mutate after
-# cleanup closed the window or after the device-side deadline, adds exactly one
+# cleanup closed the window or after the mutation-admission cutoff, adds exactly one
 # approved object, and verifies that the target rendered it as intended. When
 # the caller supplies DEADLINE_UPTIME (the target monotonic clock at the
 # mutation boundary plus the window), that deadline is authoritative: a
@@ -22,7 +22,7 @@
 #
 # usage: r2-install.sh STEP SELECTOR LOOKUP_PREF TERMINAL_PREF TABLE DEST VIA DEV DEADLINE_EPOCH RUNDIR [DEADLINE_UPTIME]
 # exit:  0 added and verified; 2 invalid argument or lock failure; 3 lock
-#        timeout; 4 window closed; 5 deadline expired; 6 add failed; 7 the
+#        timeout; 4 window closed; 5 admission cutoff expired; 6 add failed; 7 the
 #        target did not render the object as intended (including proto 194 not
 #        being retained); 8 unknown step
 set -u
@@ -74,16 +74,16 @@ if [ "$DEADLINE_UPTIME" -gt 0 ]; then
         exit 5
     fi
     if [ "$mono_now" -ge "$DEADLINE_UPTIME" ]; then
-        log "install: monotonic device deadline expired (mono=$mono_now deadline_mono=$DEADLINE_UPTIME); refusing mutation"
+        log "install: monotonic admission cutoff expired (mono=$mono_now cutoff_mono=$DEADLINE_UPTIME); refusing mutation"
         exit 5
     fi
 fi
 now=$(date -u +%s)
 if [ "$now" -ge "$DEADLINE" ]; then
-    log "install: UTC device deadline expired (utc=$now deadline_epoch=$DEADLINE); refusing mutation"
+    log "install: UTC admission cutoff expired (utc=$now cutoff_epoch=$DEADLINE); refusing mutation"
     exit 5
 fi
-log "install: admission mono=${mono_now:-unavailable} deadline_mono=$DEADLINE_UPTIME utc=$now deadline_epoch=$DEADLINE"
+log "install: admission mono=${mono_now:-unavailable} cutoff_mono=$DEADLINE_UPTIME utc=$now cutoff_epoch=$DEADLINE"
 
 # add_rule TUPLE PREF EXPECTED_BODY LABEL
 add_rule() {
