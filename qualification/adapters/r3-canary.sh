@@ -915,11 +915,11 @@ require_capture_count() { # capture pattern -> CAPTURE_COUNT
 phase() { # tag
     local tag=$1
     local li0 le0 lc0 e3i0 e3e0 e2i0 e2e0 e2ip0 e2ep0 e2c0
-    listener_flow_count "$IDEST" "$SELECTOR" "R3-$RUN_TAG-$tag-i" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
+    listener_flow_count "$IDEST" "$SELECTOR" "$tag-i" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
     li0=$LISTENER_COUNT
-    listener_flow_count "$EDEST" "$SELECTOR" "R3-$RUN_TAG-$tag-e" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
+    listener_flow_count "$EDEST" "$SELECTOR" "$tag-e" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
     le0=$LISTENER_COUNT
-    listener_flow_count "$IDEST" "$CTRLSRC" "R3-$RUN_TAG-$tag-c" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
+    listener_flow_count "$IDEST" "$CTRLSRC" "$tag-c" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
     lc0=$LISTENER_COUNT
     pcap_flow_count e3 "$SELECTOR" "$IDEST" "$ROUTER_MAC" "$E3_MAC" || fail dataplane_evidence "phase $tag: $CAPTURE_ERROR"
     e3i0=$FLOW_COUNT
@@ -954,11 +954,11 @@ phase() { # tag
     if [ $((e1_after - e1_before)) -lt "$expected" ]; then
         fail dataplane_evidence "phase $tag: source capture saw $((e1_after - e1_before)) of $expected sent datagrams"
     fi
-    listener_flow_count "$IDEST" "$SELECTOR" "R3-$RUN_TAG-$tag-i" || fail dataplane_evidence "phase $tag: listener read failed after send"
+    listener_flow_count "$IDEST" "$SELECTOR" "$tag-i" || fail dataplane_evidence "phase $tag: listener read failed after send"
     PH_I=$((LISTENER_COUNT - li0))
-    listener_flow_count "$EDEST" "$SELECTOR" "R3-$RUN_TAG-$tag-e" || fail dataplane_evidence "phase $tag: listener read failed after send"
+    listener_flow_count "$EDEST" "$SELECTOR" "$tag-e" || fail dataplane_evidence "phase $tag: listener read failed after send"
     PH_E=$((LISTENER_COUNT - le0))
-    listener_flow_count "$IDEST" "$CTRLSRC" "R3-$RUN_TAG-$tag-c" || fail dataplane_evidence "phase $tag: listener read failed after send"
+    listener_flow_count "$IDEST" "$CTRLSRC" "$tag-c" || fail dataplane_evidence "phase $tag: listener read failed after send"
     PH_C=$((LISTENER_COUNT - lc0))
     pcap_flow_count e3 "$SELECTOR" "$IDEST" "$ROUTER_MAC" "$E3_MAC" || fail dataplane_evidence "phase $tag: $CAPTURE_ERROR"
     PH_I_PROV=$((FLOW_COUNT - e3i0))
@@ -2119,7 +2119,7 @@ if [ "$MODE" = "execute" ]; then
         [ "$(sha256sum "$p" | awk '{print $1}')" = "$want" ] || fail harness "$label hash mismatch"
     done
     [ "$TEST_ID" = "R3-internal-whitelist" ] || fail harness "unexpected test id: $TEST_ID"
-    for token in "$SELECTOR" "$IPREF" "$LOOKUP_PREF" "$TERMINAL_PREF" "$ITABLE" "$TABLE" "$IDEST" "$EDEST" "$COVER"; do
+    for token in "$SELECTOR" "$IPREF" "$LOOKUP_PREF" "$TERMINAL_PREF" "$ITABLE" "$TABLE"; do
         [ -n "$token" ] || fail harness "unbound empty scope token"
         case "$SCOPE" in
             *"$token"*) ;;
@@ -2174,7 +2174,21 @@ if [ "$MODE" != "preflight" ]; then
 fi
 
 # ---- the bounded session ----------------------------------------------------
+# The derived destinations are computed by stage0_prepare; the authorization
+# scope must name them before the first mutation.
+scope_check_derived() {
+    local token
+    for token in "$IDEST" "$EDEST" "$COVER"; do
+        [ -n "$token" ] || fail harness "unbound derived scope token"
+        case "$SCOPE" in
+            *"$token"*) ;;
+            *) fail harness "approved scope does not name '$token'" ;;
+        esac
+    done
+}
+
 execute_stages() {
+    scope_check_derived
     stage_a
     stage_enter boundary "production mutation boundary"
     BOUNDARY_UPTIME=$(device_mono) || BOUNDARY_UPTIME=0
