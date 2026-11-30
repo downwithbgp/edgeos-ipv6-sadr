@@ -10,6 +10,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TMP="${TMPDIR:-/tmp}/sadr-r2-recover-test.$$"
 trap 'if [ "${KEEP:-0}" != 1 ]; then rm -rf "$TMP"; fi' EXIT
 mkdir -p "$TMP/runroot" "$TMP/state" "$TMP/bin"
+printf '1000.00 2000.00\n' >"$TMP/uptime"
 
 RECOVER="$ROOT/qualification/adapters/r2-recover.sh"
 CLEANUP="$ROOT/qualification/adapters/r2-cleanup.sh"
@@ -130,6 +131,7 @@ rc=0; run_recover FAKE_FAIL_DEL_N=0 || rc=$?
 owned_absent || bad "first-attempt success left owned state"
 [ -f "$RUNDIR/closed" ] || bad "the closed window is not retained"
 [ "$(attempts | grep -c 'verdict=success')" -eq 1 ] || bad "expected exactly one successful attempt"
+grep -q 'elapsed_source=monotonic' "$RUNDIR/recovery-attempts.log" || bad "the monotonic elapsed source is not recorded"
 no_adds || bad "the wrapper issued an add operation (reinstall)"
 [ "$fail" -eq "$start" ] && ok "first attempt succeeds and stops"
 

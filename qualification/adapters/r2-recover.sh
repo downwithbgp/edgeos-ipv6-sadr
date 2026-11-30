@@ -100,6 +100,8 @@ mono() {
     printf '%s' "$mono_value"
 }
 # elapsed_seconds STARTED_MONO STARTED_EPOCH ENDED_MONO ENDED_EPOCH
+# Sets ELAPSED_VALUE and ELAPSED_SOURCE in the caller's shell. Do not call it
+# through a command substitution: the source label would be lost in the subshell.
 elapsed_seconds() {
     es_started_mono=$1
     es_started_epoch=$2
@@ -107,11 +109,11 @@ elapsed_seconds() {
     es_ended_epoch=$4
     if [ -n "$es_started_mono" ] && [ -n "$es_ended_mono" ] &&
         [ "$es_ended_mono" -ge "$es_started_mono" ]; then
+        ELAPSED_VALUE=$((es_ended_mono - es_started_mono))
         ELAPSED_SOURCE=monotonic
-        printf '%s' "$((es_ended_mono - es_started_mono))"
     else
+        ELAPSED_VALUE=$((es_ended_epoch - es_started_epoch))
         ELAPSED_SOURCE=utc
-        printf '%s' "$((es_ended_epoch - es_started_epoch))"
     fi
 }
 
@@ -253,7 +255,8 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     # be relaxed to make an attempt pass.
     if [ "$cleanup_rc" -eq 3 ]; then
         ended=$(utc); ended_epoch=$(epoch); ended_mono=$(mono)
-        elapsed=$(elapsed_seconds "$started_mono" "$started_epoch" "$ended_mono" "$ended_epoch")
+        elapsed_seconds "$started_mono" "$started_epoch" "$ended_mono" "$ended_epoch"
+        elapsed=$ELAPSED_VALUE
         record "$attempt" "$started" "$ended" "$elapsed" \
             "$started_mono" "$ended_mono" "$cleanup_rc" "-" "$late" "intervention"
         printf 'recover: foreign or ambiguous object; intervention required\n' >&2
@@ -264,7 +267,8 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
         "$TABLE" "$DEST" "$VIA" "$DEV" "$LOG" "$RUNDIR"
     verify_rc=$?
     ended=$(utc); ended_epoch=$(epoch); ended_mono=$(mono)
-    elapsed=$(elapsed_seconds "$started_mono" "$started_epoch" "$ended_mono" "$ended_epoch")
+    elapsed_seconds "$started_mono" "$started_epoch" "$ended_mono" "$ended_epoch"
+    elapsed=$ELAPSED_VALUE
 
     if [ "$verify_rc" -eq 0 ]; then
         record "$attempt" "$started" "$ended" "$elapsed" \
