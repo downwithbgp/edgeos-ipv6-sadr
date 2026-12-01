@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# shellcheck disable=SC1091,SC2317 # shared matrix is sourced with its main guarded off
+# shellcheck disable=SC1091,SC2317,SC2329 # shared matrix is sourced with its main guarded off; functions are invoked indirectly
 #
 # R3 recovery fault-injection matrix. It reuses the qualified R2 oracle
 # (record/expect/run_adapter_scenario and the adversarial scenario helpers) and

@@ -12,7 +12,7 @@
 # host systemd transient timer whose target nsenters the target namespace.
 #
 # Evidence: $SADR_RECOVERY_EVIDENCE/r3-* (default $TMPDIR/vih-e2e-evidence).
-# shellcheck disable=SC2317 # functions are invoked by the shared harness or its traps
+# shellcheck disable=SC2317,SC2329 # functions are invoked by the shared harness or its traps
 set -euo pipefail
 if [ "${SADR_QUAL_LOCKED:-0}" != 1 ]; then
     export SADR_QUAL_LOCKED=1
