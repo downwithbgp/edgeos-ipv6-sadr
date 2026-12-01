@@ -1,7 +1,7 @@
 {
   "schema": "sadr-qualification-authorization/1",
   "record_kind": "unsigned-candidate",
-  "status": "candidate",
+  "status": "retired",
   "activated": false,
   "phase": "VI-I",
   "note": "UNSIGNED CANDIDATE ONLY. This record is not an authorization and must not be activated, consumed, copied into a grant, or used to execute anything on the production ER-X. It supersedes docs/r2-authorization-vii-candidate.json, which is bound to the pre-monotonic manifest and must not be reused. No not_before/not_after window is set because no execution is authorized.",
@@ -138,5 +138,7 @@
       "fit": "93 <= 110; 120+85 = 205 <= 210; 210+30 = 240"
     }
   },
-  "device_deadline_meaning": "210 s is the verified-absence/lateness deadline; the watchdog activates at 120 s and the final authorization boundary is 240 s."
+  "device_deadline_meaning": "210 s is the verified-absence/lateness deadline; the watchdog activates at 120 s and the final authorization boundary is 240 s.",
+  "retired_utc": "2026-12-01T00:10:00Z",
+  "retired_reason": "superseded by the R3 executable-manifest regeneration: docs/r1-execution-manifest.json is now 60d0020031cc09c697143824d03274af380677284597838aa9ce28eb103443d7, so this record no longer matches the live executable binding. The R2 executed binding it describes remains reproducible from git history at f05803d; the historical R2 evidence is unchanged."
 }

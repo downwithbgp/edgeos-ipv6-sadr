@@ -98,21 +98,24 @@ separately in every record.
 **Adapter defects**
 
 1. **Exact route deletion.** `ip route del unreachable <prefix>` alone deleted a sibling unicast
-   at the same prefix on the target kernel while leaving the guard. The cleanup now deletes every
-   owned route by type, metric and protocol (and `via`/`dev` where applicable). This is what let
-   the foreign-route scenario preserve the foreign route and remove the owned guard.
+   at the same prefix while leaving the guard, observed on the generic Linux 6.8 namespace kernel
+   (not on the target; no target mutation was performed). The cleanup now deletes every owned
+   route by type, metric and protocol (and `via`/`dev` where applicable). This is what let the
+   foreign-route scenario preserve the foreign route and remove the owned guard.
 2. **Terminal-last gate.** The full cleanup originally removed the terminal rule once both
    lookups were gone even if a route table still contained an owned or foreign route. It now
    retains the terminal rule until both lookups and both route tables are verifiably empty.
-3. **Target synthetic-neighbour programming.** A previous run's `REACHABLE` entry kept an old
-   endpoint MAC and delete+ping did not clear it. The canary now programs each controlled
-   destination/provider neighbour entry to the known endpoint MAC with `ip neigh replace` before
-   the verifying ping.
+3. **Target-side neighbour writes rejected.** An earlier draft programmed target neighbour
+   entries with `ip neigh replace`. That is a privileged target mutation outside the approved
+   pre-boundary envelope, and it ran unprivileged in the draft. It was removed: the endpoint MACs
+   are pinned at creation, so a target cache that still names a previous run's endpoint remains
+   valid and the ND exchange refreshes it. The preflight is read-only.
 4. **E3 provider-path neighbour programming.** A stale E3 entry to the previous E2 MAC silently
-   dropped the first provider-forwarded packet. The canary now programs E3's destination
+   dropped the first provider-forwarded packet. The controller now programs E3's destination
    neighbour entries to the current E2 MAC during controller preparation.
-5. **Timing model.** The three added neighbour-programming round trips are included:
-   `39 × 1.4 s`, model `100 s`, plus `15 s` normal margin = `115 s ≤ 120 s` cutoff.
+5. **Timing model.** The enforced phase duration rounds up to 4 s, so the model is
+   `11 + 7 × 4 + 39 × 1.4 + 8 + 2 = 103.6 → 104 s`, plus `15 s` normal margin = `119 s ≤ 120 s`
+   cutoff.
 
 **Harness defects** (test-only; not part of the production binding)
 
@@ -125,7 +128,7 @@ separately in every record.
 5. The matrix reset read a non-existent table under `pipefail`; it now tolerates the kernel's
    `FIB table does not exist` result.
 
-## 6. Final binding
+## 6. Executed binding (historical)
 
 | Item | SHA-256 |
 |---|---|
@@ -135,9 +138,13 @@ separately in every record.
 | `r3-recover.sh` | `4ad299a936ec94b4f467dfcc7b5f1ca1829b9230c231a26d3c3568b79ec1a8d1` |
 | `r3-verify-clean.sh` | `a65414519c2ed41850e7a50b48ac5ef8782f597811342acdb0b30f2dea0fc100` |
 
-The final matrix run is 36/36 with zero failures; the final off-device A–G on the same binding is
-`status=pass`, `experiment=pass`, `device cleanup=pass`, `recovery=verified_final`, D2 `pass`
-(result SHA-256 `9405b0c69d5ebba6151c62c880f84bef88b33f89a31854dfba84bce6b05c1540`).
+The 36/36 matrix and the off-device A–G in section 4 were produced on this pre-review binding. The
+review-gate disposition added endpoint-MAC pinning, positive watchdog teardown, the recovery
+pidfile trap and the R3 profile/manifest binding; it did not change the routing tables, lookup
+order, guard semantics or fault-injection seams. The frozen review-gate hashes are generated in
+`docs/r3-execution-manifest.json` and bound in `docs/r3-authorization-candidate.json`; `make test`
+is the regression evidence for that binding. A fresh real-kernel matrix on the exact frozen binding
+remains a target-readiness gate.
 
 ## 7. Honest limits
 
@@ -147,7 +154,8 @@ The final matrix run is 36/36 with zero failures; the final off-device A–G on 
 * The fault matrix uses one probe per destination/phase; the target A–G uses ten matching and five
   control packets.
 * The D2 phase and the late-recovery seam are test-only (`SADR_QUAL_D2`,
-  `SADR_TEST_DEADLINE_SKEW`) and are not set for the target run.
+  `SADR_TEST_DEADLINE_SKEW`), gated on `SADR_QUAL_RECOVERY=test-harness`, and are not set for the
+  target run.
 * The controller-side endpoint/neighbour programming is lab preparation. The target run still
   requires its own baseline, table/priority availability, containment, timing and operator gates.
 * A route-get result remains corroboration; the dataplane and independent kernel-state evidence are

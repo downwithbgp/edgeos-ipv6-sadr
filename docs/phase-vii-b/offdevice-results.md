@@ -25,7 +25,10 @@ Final run: 2026-11-30. Mutation boundary `2026-11-30T23:17:00Z`. Harness:
 The environment self-qualified: real rule/route add+remove, exit-status preservation (0/1/42/127),
 independent watchdog execution in the target namespace, and no host-namespace state.
 
-## 2. Executed binding
+## 2. Executed binding (historical)
+
+The A–G observations below were produced on this binding. It is the binding used by the 36-scenario
+fault matrix and the first independent review.
 
 | Item | SHA-256 |
 |---|---|
@@ -34,6 +37,14 @@ independent watchdog execution in the target namespace, and no host-namespace st
 | `r3-cleanup.sh` | `9f7ef478df2ff6a60345656f2666036ddec97b585cee99879f0beb407a879fb5` |
 | `r3-recover.sh` | `4ad299a936ec94b4f467dfcc7b5f1ca1829b9230c231a26d3c3568b79ec1a8d1` |
 | `r3-verify-clean.sh` | `a65414519c2ed41850e7a50b48ac5ef8782f597811342acdb0b30f2dea0fc100` |
+
+The review-gate disposition then changed controller-side endpoint-MAC pinning (stable locally
+administered MACs so no target neighbour write is needed), watchdog teardown positivity
+(`ActiveState=inactive`), the recovery pidfile trap, and the R3 profile/manifest binding. It did not
+change the routing tables, lookup order, guard semantics or dataplane paths. The frozen
+review-gate hashes are generated in `docs/r3-execution-manifest.json` and bound in
+`docs/r3-authorization-candidate.json`; `make test` is the regression evidence for that binding. A
+fresh real-kernel A–G run on the exact frozen binding remains a target-readiness gate.
 
 Off-device probe count is **2 matching per destination + 1 control per phase** (the `SADR_TEST_MATCH`
 harness setting); the target run uses 10 + 5. Counts are therefore 2/2/1, not the target 10/10/5.
@@ -105,9 +116,10 @@ staging file. The host default namespace fingerprint was unchanged
 
 The final binding additionally includes the recovery hardening found by the 36-scenario fault
 matrix (`docs/phase-vii-b/recovery-faults.md`): exact route deletion by type/metric/protocol,
-terminal-last gated on both tables being empty, deterministic target/E3 synthetic-neighbour
-programming, and the updated `39 × 1.4 s` / `100 s` / `115 s ≤ 120 s` timing model. The final A–G
-above was rerun on that hardened binding.
+terminal-last gated on both tables being empty, deterministic controller-side E3
+synthetic-neighbour programming, and the `39 × 1.4 s` / `104 s` / `119 s ≤ 120 s` timing model. The
+A–G run above was on the pre-review binding; the review-gate binding adds endpoint-MAC pinning,
+positive watchdog teardown and the recovery pidfile trap, exercised by the regression suites.
 
 The device-level suite is 28/28; the full R3 recovery matrix is 36/36. `make lint` and
 `make test-qualification` are green.
