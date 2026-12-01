@@ -37,15 +37,20 @@ tree.
 ## 3. Evidence posture
 
 * The A–G and 36-scenario matrix results in `docs/phase-vii-b/offdevice-results.md` and
-  `docs/phase-vii-b/recovery-faults.md` were produced on the pre-review executable binding. They
-  are marked historical. The review-gate changes are controller-side endpoint-MAC pinning,
-  watchdog teardown positivity, the recovery pidfile trap and the profile/manifest binding; they
-  do not change the routing tables, lookup order, guard semantics or fault-injection seams.
+  `docs/phase-vii-b/recovery-faults.md` were originally produced on the pre-review executable
+  binding. The frozen review-gate binding was re-run on 2026-12-01: A–G **PASS** (result JSON
+  SHA-256 `6d6f770c…`) and matrix **33/36**. The three matrix failures are a harness cascade after
+  the controller-kill scenario with the deterministic endpoint MACs; each scenario passes in
+  isolation. The historical 36/36 matrix remains on the pre-review binding. The full frozen-binding
+  matrix is not clean; the target mutation decision requires the maintainer to accept this posture
+  or require a harness fix and full re-run.
 * `make test` is the regression evidence for the frozen review-gate binding: lint, 642 unit tests
   and the full qualification suite are green.
-* A fresh real-kernel A–G and matrix run on the exact frozen binding remains a target-readiness
-  gate; the historical evidence is not presented as a run of the frozen binding.
-* The target mutation, protected-state comparison, timing fit and fresh operator readiness remain
+* Read-only target readiness passed: baseline, table/priority availability, synthetic containment,
+  timing (1.16 s average and 1.26 s maximum; 95 s + 15 s = 110 s ≤ 120 s; conservative 1.4 s model
+  119 s) and a fresh operator attestation (`docs/phase-vii-b/readiness.md`). Execution confirmation
+  is pending.
+* The target mutation, protected-state comparison and the actual watchdog/recovery run remain
   separate gates. No production mutation has been performed.
 
 ## 4. Residual limits

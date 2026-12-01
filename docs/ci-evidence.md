@@ -301,7 +301,9 @@ disposition record is `f28ea63`; `0b7521f` adds newer-shellcheck annotations to 
 Local evidence on the frozen tree: `make test` green (642 unit tests; lint; qualification r2 62/0,
 r3 36/0, recover 20/0, manifest, profiles, identity, lock). The candidate binds adapter
 `0b3e2aca…`, cleanup `23e3da71…`, install `aba1b8af…`, recover `9e4a355a…`, verifier `401c66c5…`.
-The A–G and matrix evidence is on the historical pre-review binding; a fresh real-kernel run on the
-frozen binding remains a target-readiness gate. Acceleration remains UNKNOWN; G1a, G1d and G2
+The frozen binding was re-run on 2026-12-01: A–G PASS (result SHA-256 `6d6f770c…`); the matrix
+re-run is 33/36 with the three-scenario harness cascade documented in `recovery-faults.md` section
+6, while the historical 36/36 matrix remains. Read-only target readiness passed
+(`readiness.md`); execution confirmation is pending. Acceleration remains UNKNOWN; G1a, G1d and G2
 remain open; no production mutation was performed; PR #1 remains draft and unmerged; no tag or
 release was published.

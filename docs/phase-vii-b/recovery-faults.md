@@ -128,7 +128,7 @@ separately in every record.
 5. The matrix reset read a non-existent table under `pipefail`; it now tolerates the kernel's
    `FIB table does not exist` result.
 
-## 6. Executed binding (historical)
+## 6. Executed binding (historical) and frozen-binding re-run
 
 | Item | SHA-256 |
 |---|---|
@@ -138,13 +138,17 @@ separately in every record.
 | `r3-recover.sh` | `4ad299a936ec94b4f467dfcc7b5f1ca1829b9230c231a26d3c3568b79ec1a8d1` |
 | `r3-verify-clean.sh` | `a65414519c2ed41850e7a50b48ac5ef8782f597811342acdb0b30f2dea0fc100` |
 
-The 36/36 matrix and the off-device A–G in section 4 were produced on this pre-review binding. The
-review-gate disposition added endpoint-MAC pinning, positive watchdog teardown, the recovery
-pidfile trap and the R3 profile/manifest binding; it did not change the routing tables, lookup
-order, guard semantics or fault-injection seams. The frozen review-gate hashes are generated in
-`docs/r3-execution-manifest.json` and bound in `docs/r3-authorization-candidate.json`; `make test`
-is the regression evidence for that binding. A fresh real-kernel matrix on the exact frozen binding
-remains a target-readiness gate.
+The 36/36 matrix was produced on this pre-review binding. The frozen review-gate binding re-ran
+the matrix on 2026-12-01: **33/36**. The three failures (`independent_verifier_failure`,
+`capture_read_failure`, `deadline_breach_verdict`) fail at stage-0 controller preparation with
+`cannot pin the source endpoint MAC` after the controller-kill scenario; each of the three passes
+in isolation. The cause is the deterministic endpoint MACs colliding with endpoint namespaces left
+by the SIGKILL scenario in the matrix's namespace-forwarding shim; it is a harness cleanup gap, not
+a product recovery failure. The A–G stage G recovery and independent verification pass on the
+frozen binding (`docs/phase-vii-b/offdevice-results.md`). The full frozen-binding matrix is not
+clean; the first mutation remains gated on the maintainer accepting this posture or requiring a
+harness fix and full re-run. The frozen review-gate hashes are in
+`docs/r3-execution-manifest.json` (manifest `7ca6edd2…`) and `docs/r3-authorization-candidate.json`.
 
 ## 7. Honest limits
 
@@ -160,6 +164,8 @@ remains a target-readiness gate.
   requires its own baseline, table/priority availability, containment, timing and operator gates.
 * A route-get result remains corroboration; the dataplane and independent kernel-state evidence are
   the primary observations.
+* The frozen-binding matrix re-run is 33/36 because of the harness cascade described in section 6;
+  the historical 36/36 matrix remains on the pre-review binding.
 
 ## 8. Next gates
 

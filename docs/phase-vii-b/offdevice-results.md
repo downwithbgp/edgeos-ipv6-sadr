@@ -1,13 +1,13 @@
 # Phase VII-B — off-device real-kernel R3 A–G qualification
 
-**Status:** PASS on the disposable real-kernel environment, on the final frozen binding. This is
-**Verified (generic Linux)**, not EdgeOS or target qualification. No production router was
-contacted or mutated.
+**Status:** PASS on the disposable real-kernel environment, on the frozen review-gate binding
+(2026-12-01). This is **Verified (generic Linux)**, not EdgeOS or target qualification. No
+production router was contacted or mutated.
 
-Final run: 2026-11-30. Mutation boundary `2026-11-30T23:17:00Z`. Harness:
+Final run: 2026-12-01. Mutation boundary `2026-12-01T01:21:19Z`. Harness:
 `test/recovery/r3.sh` (root; host systemd). Raw evidence is outside the repository at
-`$TMPDIR/r3-e2e-final3/`; the result JSON SHA-256 is
-`9405b0c69d5ebba6151c62c880f84bef88b33f89a31854dfba84bce6b05c1540`.
+`$TMPDIR/r3-final/evidence/r3/`; the result JSON SHA-256 is
+`6d6f770c0f7b4094b7e0e9b3c1041cd2349b3e555db465d1f093e16f76faf993`.
 
 ## 1. Environment
 
@@ -25,26 +25,23 @@ Final run: 2026-11-30. Mutation boundary `2026-11-30T23:17:00Z`. Harness:
 The environment self-qualified: real rule/route add+remove, exit-status preservation (0/1/42/127),
 independent watchdog execution in the target namespace, and no host-namespace state.
 
-## 2. Executed binding (historical)
+## 2. Executed binding (frozen review gate)
 
-The A–G observations below were produced on this binding. It is the binding used by the 36-scenario
-fault matrix and the first independent review.
+The A–G observations below were produced on this binding on 2026-12-01.
 
 | Item | SHA-256 |
 |---|---|
-| `r3-canary.sh` | `bc546079a3175f73abe57324ac83bc25a957d127387739c035bf1595481e8219` |
+| `r3-canary.sh` | `0b3e2acabee7a28cf891321f376313418189e1506149d9651c2feffd5546056d` |
 | `r3-install.sh` | `aba1b8afddcb68a5f26c5894f6c0df49ee7c9bdb034c259ddd20106130fa1f8e` |
-| `r3-cleanup.sh` | `9f7ef478df2ff6a60345656f2666036ddec97b585cee99879f0beb407a879fb5` |
-| `r3-recover.sh` | `4ad299a936ec94b4f467dfcc7b5f1ca1829b9230c231a26d3c3568b79ec1a8d1` |
-| `r3-verify-clean.sh` | `a65414519c2ed41850e7a50b48ac5ef8782f597811342acdb0b30f2dea0fc100` |
+| `r3-cleanup.sh` | `23e3da7111e73e2ab9fd3709e5218653a9d06a93f8050f6b7ab253f746a602eb` |
+| `r3-recover.sh` | `9e4a355a45ea2396784549e8442df2f66e08b55dab17dbefff50c632afa5c540` |
+| `r3-verify-clean.sh` | `401c66c5b4d34b2ac29b2212b426ff5dd34e7816a917a33913b614c7629b7a81` |
 
-The review-gate disposition then changed controller-side endpoint-MAC pinning (stable locally
-administered MACs so no target neighbour write is needed), watchdog teardown positivity
-(`ActiveState=inactive`), the recovery pidfile trap, and the R3 profile/manifest binding. It did not
-change the routing tables, lookup order, guard semantics or dataplane paths. The frozen
-review-gate hashes are generated in `docs/r3-execution-manifest.json` and bound in
-`docs/r3-authorization-candidate.json`; `make test` is the regression evidence for that binding. A
-fresh real-kernel A–G run on the exact frozen binding remains a target-readiness gate.
+This binding adds controller-side endpoint-MAC pinning (stable locally administered MACs so no
+target neighbour write is needed), positive watchdog teardown, the recovery pidfile trap and the R3
+profile/manifest binding. The pre-review historical binding (`bc546079…`, `9f7ef478…`, `4ad299a9…`,
+`a6541451…`) produced the earlier A–G/matrix evidence and remains in git history. The frozen-binding
+matrix re-run gap is recorded in `docs/phase-vii-b/recovery-faults.md` section 6.
 
 Off-device probe count is **2 matching per destination + 1 control per phase** (the `SADR_TEST_MATCH`
 harness setting); the target run uses 10 + 5. Counts are therefore 2/2/1, not the target 10/10/5.
@@ -87,11 +84,11 @@ Key evidence:
 
 | Item | Result |
 |---|---|
-| Mutation boundary / watchdog armed | `2026-11-30T23:17:00Z` / `23:17:01Z` |
-| Last mutation | `2026-11-30T23:17:17Z` |
-| Recovery started | `2026-11-30T23:17:20Z` |
-| Absence verified | `2026-11-30T23:17:21Z` |
-| Watchdog teardown / runtime removed / final verification | `2026-11-30T23:17:24Z` |
+| Mutation boundary / watchdog armed | `2026-12-01T01:21:19Z` / `01:21:20Z` |
+| Last mutation | `2026-12-01T01:21:35Z` |
+| Recovery started | `2026-12-01T01:21:38Z` |
+| Absence verified | `2026-12-01T01:21:39Z` |
+| Watchdog teardown / runtime removed / final verification | `01:21:41Z` / `01:21:42Z` / `01:21:42Z` |
 | Recovery attempts | 1/3; elapsed 1 s; `elapsed_source=monotonic`; `cleanup_rc=0`, `verify_rc=0`, `late=0` |
 | Deadline breach | 0 s |
 | Experiment / orchestration | PASS / PASS |
