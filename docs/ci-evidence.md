@@ -283,3 +283,25 @@ adapter `8f79b42…`/manifest `f6674d75…`; the corrected binding for a future 
 VI-F verifier failure remains in `phase-vi-f/README.md`; the VI-G verifier used the unified explicit
 SSH context and returned 0 after the exact manual recovery. Acceleration remains UNKNOWN; G1d
 release-blocking; R3 not ready; PR #1 draft and unmerged; no tag or release.
+
+## 16. Phase VII-B R3 review-gate runs
+
+The R3 review gate disposed two independent review rounds and froze the executable binding at
+commit `679e4e5` (R3 manifest `7ca6edd2ae221807a89d69353159fd8971c977275f487e1e079559f2137b887c`,
+R1 manifest `bfd7431963727742c96a97338c8b19dd8f04e10068c7246b35098a6e7319a1f4`). The review
+disposition record is `f28ea63`; `0b7521f` adds newer-shellcheck annotations to the R3 harnesses.
+
+| Trigger | Run | Result |
+|---|---|---|
+| push `feat/v0.1.0` (`f28ea63`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46545589504> | **FAIL: `lint-and-unit` (shellcheck SC2329 on indirectly invoked harness functions)**; `netns`, `package` success |
+| pull request #1 (`f28ea63`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46545597196> | **FAIL: `lint-and-unit` (same SC2329)**; `netns`, `package` success |
+| push `feat/v0.1.0` (`0b7521f`, lint-fixed head) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46548423523> | success: `lint-and-unit`, `netns`, `package` |
+| pull request #1 (`0b7521f`) | <https://github.com/downwithbgp/edgeos-ipv6-sadr/actions/runs/46548433445> | success: `lint-and-unit`, `netns`, `package` |
+
+Local evidence on the frozen tree: `make test` green (642 unit tests; lint; qualification r2 62/0,
+r3 36/0, recover 20/0, manifest, profiles, identity, lock). The candidate binds adapter
+`0b3e2aca…`, cleanup `23e3da71…`, install `aba1b8af…`, recover `9e4a355a…`, verifier `401c66c5…`.
+The A–G and matrix evidence is on the historical pre-review binding; a fresh real-kernel run on the
+frozen binding remains a target-readiness gate. Acceleration remains UNKNOWN; G1a, G1d and G2
+remain open; no production mutation was performed; PR #1 remains draft and unmerged; no tag or
+release was published.
