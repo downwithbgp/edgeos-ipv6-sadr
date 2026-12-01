@@ -51,6 +51,10 @@ controller host
   macvlan. When the router sends a packet addressed to `I` or `E` to `P`, `E3` forwards it on-link
   to `E2`. The controller programs E3's destination neighbour entries to the current `E2` MAC before
   the probes, so a stale entry from a previous run cannot drop the first provider packet.
+* The target-side preflight remains read-only: it exchanges ND with the controller endpoints but
+  never writes a target neighbour entry. The endpoint MACs are pinned locally administered
+  addresses at creation, so a target cache that still names a previous run's endpoint remains
+  valid; the ND exchange refreshes it without a target-side write.
 * The R3 controller endpoints use **macvlan bridge mode**. R2's `private` mode blocks sibling
   macvlan communication, which would prevent the required `E3 -> E2` provider forwarding. The
   change is controller-side lab preparation only; it does not touch the router, `main`, the
@@ -206,11 +210,11 @@ re-run against the R3 binding.
 The R2 split schedule is not inherited blindly. The R3 model is:
 
 * deploy 11 s;
-* seven probe phases at 3.5 s = 24.5 s;
-* 39 charged SSH round trips at 1.4 s = 54.6 s (including the three
-  controlled-address neighbour deletions before the refresh pings);
+* seven probe phases at 4 s = 28 s (the modelled phase allowance rounds the measured
+  `10 × 0.2 + 1.5 = 3.5 s` phase up to 4 s);
+* 39 charged SSH round trips at 1.4 s = 54.6 s;
 * teardown 8 s and local cleanup 2 s;
-* total model 100 s; plus the 15 s normal-sequence margin = 115 s.
+* total model 103.6 s, rounded up to 104 s; plus the 15 s normal-sequence margin = 119 s.
 
 Proposed schedule inside the 240 s maximum:
 
@@ -223,7 +227,7 @@ Proposed schedule inside the 240 s maximum:
 | Recovery budget (3 × (12 + 8) + 2 × 2, with overhead) | 85 |
 | Teardown reserve | 20 |
 
-Checks: `115 ≤ 120`; `130 + 85 = 215 ≤ 220`; `220 + 20 = 240`. The model uses the R2 measured
+Checks: `119 ≤ 120`; `130 + 85 = 215 ≤ 220`; `220 + 20 = 240`. The model uses the R2 measured
 per-round-trip figure of 1.4 s; the target readiness preflight must re-measure SSH latency and
 recompute before the boundary. If the measured model plus margin does not fit 120 s, the run stops
 before mutation and returns a split-experiment or revised-duration request. The 240 s window is not
@@ -259,17 +263,21 @@ script is unavailable:
 ```sh
 sudo -n ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029
 sudo -n ip -6 rule del from fd42:901::a1 lookup 10001 pref 21030
-sudo -n ip -6 route del fd42:900::a2/128 table 10000
-sudo -n ip -6 route del unreachable fd42:900::a2/128 table 10000
-sudo -n ip -6 route del unreachable fd42:900::a2/128 table 10001
-sudo -n ip -6 route del fd42:900::/64 table 10001
-sudo -n ip -6 route del unreachable default table 10001
+sudo -n ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000
+sudo -n ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10000
+sudo -n ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10001
+sudo -n ip -6 route del fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 table 10001
+sudo -n ip -6 route del unreachable default metric 4096 proto 194 table 10001
+# Only after reading both tables and all three priorities and confirming that
+# every owned lookup and route is absent:
 sudo -n ip -6 rule del from fd42:901::a1 unreachable pref 21031
 ```
 
-Do not flush either table. The terminal rule is last. Independent verification must read both
-tables and all three priorities, check the protected rule count and table `41913`, and treat an
-unreadable/empty/truncated read as unverified, never as absence.
+Every route deletion uses the exact type/metric/protocol tuple, because a type-only
+`ip route del` can remove a sibling route at the same prefix. Do not flush either table. The
+terminal rule is last and is retained while any owned or unreadable object remains. Independent
+verification must read both tables and all three priorities, check the protected rule count and
+table `41913`, and treat an unreadable/empty/truncated read as unverified, never as absence.
 
 ## 10. Scope freeze
 

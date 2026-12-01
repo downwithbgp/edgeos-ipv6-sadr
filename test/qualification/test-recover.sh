@@ -1,10 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Integrated tests for the deployed bounded-recovery wrapper (r2-recover.sh).
+# Integrated tests for the deployed bounded-recovery wrappers
+# (r2-recover.sh and r3-recover.sh).
 #
-# The real r2-cleanup.sh runs against a stateful fake `ip`, so the retry path is
-# exercised end to end: exact-tuple deletion, positive-absence verification, the
-# lock and closed-window semantics, and the wrapper's attempt policy.
+# The real cleanup scripts run against a stateful fake `ip` (R2) or a minimal
+# stateful cleanup (R3), so the retry path is exercised end to end: exact-tuple
+# deletion, positive-absence verification, the lock and closed-window
+# semantics, and the wrapper's attempt policy including the kill-based
+# fallback that is the operative EdgeOS path.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TMP="${TMPDIR:-/tmp}/sadr-r2-recover-test.$$"
@@ -332,6 +335,95 @@ owned_absent || bad "monotonic-reset recovery left owned state"
 grep -q 'late=1' "$RUNDIR/recovery-attempts.log" || bad "a monotonic reset was read as on-time"
 grep -q 'monotonic clock below the boundary' "$RUNDIR/recovery-attempts.log" || bad "the monotonic reset is not recorded"
 [ "$fail" -eq "$start" ] && ok "a monotonic reset is fail-closed and still recovers"
+
+start=$fail
+# ---- 15. R3 wrapper: success, intervention, fallback and lateness -----------
+# The R3 wrapper is a separate deployed binding with two tables and three
+# rules. These cases drive its own executable (not the R2 wrapper) through a
+# stateful deployed cleanup, so the R3 attempt policy and kill-based fallback
+# are covered without a real router.
+R3_RECOVER="$ROOT/qualification/adapters/r3-recover.sh"
+R3RUN="$RUNROOT/sadr-r3-1000-1"
+fresh_r3() {
+    rm -rf "$R3RUN"
+    mkdir -p "$R3RUN"
+    cat >"$R3RUN/r3-cleanup.sh" <<'EOF'
+#!/bin/sh
+set -u
+dir=$(dirname "$0")
+case "${1:-}" in
+    --verify)
+        [ ! -e "$dir/owned" ]
+        exit $?
+        ;;
+esac
+# The real cleanup takes the same lock. Holding it while the attempt hangs
+# proves the wrapper's kill path releases the lock (including descendants).
+exec 9>"$dir/lock" || exit 2
+flock -x 9 2>/dev/null || exit 2
+if [ "${FAKE_CLEANUP_RC:-0}" = 3 ]; then exit 3; fi
+[ "${FAKE_HANG_CLEANUP:-0}" = 1 ] && sleep "${FAKE_HANG_SECONDS:-30}"
+printf 'closed\n' >"$dir/closed"
+rm -f "$dir/owned"
+exit "${FAKE_CLEANUP_RC:-0}"
+EOF
+    chmod +x "$R3RUN/r3-cleanup.sh"
+    : >"$R3RUN/owned"
+    rm -f "$R3RUN/recovery-attempts.log" "$R3RUN/cleanup.log"
+}
+run_r3_recover() {
+    env SADR_RUN_ROOT="$RUNROOT" SADR_UPTIME_FILE="${SADR_UPTIME_FILE:-$TMP/uptime}" \
+        "$@" sh "$R3_RECOVER" "$SEL" 21029 21030 21031 10000 10001 \
+        "$DEST/128" 2001:db8:1::/64 "$VIA" "$DEV" "$DEV" \
+        "$R3RUN/cleanup.log" "$R3RUN" "${DEADLINE_EPOCH:-0}" "${MAXA:-3}" "${INTERVAL:-0}" \
+        "${ATIMEOUT:-20}" "${VTIMEOUT:-10}" "${DEADLINE_UPTIME:-0}" "${BOUNDARY_UPTIME:-0}"
+}
+r3_attempts() { cat "$R3RUN/recovery-attempts.log" 2>/dev/null || true; }
+
+fresh_r3
+rc=0; run_r3_recover FAKE_CLEANUP_RC=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "R3 first-attempt success exited rc=$rc"
+[ ! -e "$R3RUN/owned" ] || bad "R3 first-attempt success left owned state"
+[ -f "$R3RUN/closed" ] || bad "R3 cleanup did not close the window"
+[ "$(r3_attempts | grep -c 'verdict=success')" -eq 1 ] || bad "R3 success was not recorded once"
+grep -q 'elapsed_source=monotonic' "$R3RUN/recovery-attempts.log" ||
+    bad "the R3 monotonic elapsed source is not recorded"
+[ "$fail" -eq "$start" ] && ok "R3 wrapper recovers on the first attempt"
+
+start=$fail
+fresh_r3
+rc=0; run_r3_recover FAKE_CLEANUP_RC=3 || rc=$?
+[ "$rc" -eq 3 ] || bad "R3 foreign-object conflict exited rc=$rc (want 3)"
+[ "$(r3_attempts | grep -c ' attempt=')" -eq 1 ] || bad "the R3 conflict was retried"
+[ "$(r3_attempts | grep -c 'verdict=intervention')" -eq 1 ] || bad "the R3 conflict is not classified as intervention"
+[ -e "$R3RUN/owned" ] || bad "the R3 conflict removed owned state"
+[ "$fail" -eq "$start" ] && ok "R3 foreign-object conflict stops the retries"
+
+start=$fail
+fresh_r3
+rc=0
+SECONDS=0
+ATIMEOUT=1 VTIMEOUT=1 run_r3_recover SADR_TEST_FORCE_FALLBACK=1 FAKE_HANG_CLEANUP=1 \
+    FAKE_HANG_SECONDS=30 || rc=$?
+elapsed=$SECONDS
+leftover=$(pgrep -fc "sleep 30" 2>/dev/null || true)
+[ "$rc" -eq 6 ] || bad "R3 fallback exhaustion exited rc=$rc (want 6)"
+[ "$elapsed" -le 20 ] || bad "the R3 fallback did not bound the attempts (${elapsed}s)"
+[ "${leftover:-0}" -eq 0 ] || bad "a descendant of the timed-out R3 attempt survived"
+[ "$(r3_attempts | grep -c 'verdict=retryable')" -eq 3 ] || bad "R3 retryable attempts were not recorded"
+[ -e "$R3RUN/r3-cleanup.sh" ] || bad "R3 recovery assets were removed after exhaustion"
+if flock -n "$R3RUN/lock" -c true 2>/dev/null; then :; else bad "the R3 recovery lock is still held after the fallback killed the attempt"; fi
+[ "$fail" -eq "$start" ] && ok "the R3 no-timeout fallback bounds attempts, kills descendants and frees the lock"
+
+start=$fail
+fresh_r3
+DEADLINE_EPOCH=$(( $(date -u +%s) - 30 ))
+rc=0
+run_r3_recover FAKE_CLEANUP_RC=0 || rc=$?
+[ "$rc" -eq 0 ] || bad "R3 late recovery exited rc=$rc"
+[ ! -e "$R3RUN/owned" ] || bad "R3 late recovery left owned state"
+grep -q 'late=1' "$R3RUN/recovery-attempts.log" || bad "the R3 late attempt is not recorded"
+[ "$fail" -eq "$start" ] && ok "R3 recovery continues after the deadline and records lateness"
 
 echo "recover tests: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

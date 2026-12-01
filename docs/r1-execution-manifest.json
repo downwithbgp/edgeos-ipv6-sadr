@@ -8,17 +8,17 @@
     "qualification/adapters/r2-install.sh": "04936146966d150ed84b06d7e432a2fda5e5989b7a75405ad92e9c6fbd351771",
     "qualification/adapters/r2-recover.sh": "5dbf22106e83a84ea6338ca6bf5e67d190353dd2922ac1bbc829e8e61efccac8",
     "qualification/adapters/r2-verify-clean.sh": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
-    "qualification/authorization.py": "23d398974ad222ca43d01370e9fd7c2066e1d3b79cb26a1fb442345604ba55ba",
-    "qualification/execution_manifest.py": "c697c5c7dcd43855ca64ae045b3b37b48a986967f75f1abbd94568f357d9c5e9",
+    "qualification/authorization.py": "8f53e910ac50f4b8ed037978e0c21774701c249884e4560e780e1f4e98302caf",
+    "qualification/execution_manifest.py": "b1795d6d7059e867e828c26a8c621c9df9484d9ef660827ec7765445cffc34c0",
     "qualification/finalize-candidate.sh": "001bc2ab9e4d863718dc867524ef4423e6be6f349c06d82039fd407a67455b33",
     "qualification/lib/controller.sh": "b04af1993d8121e794ba112abe98e188fcd2f5e34d3711d40f039f322d8c5999",
     "qualification/lib/identity.sh": "f2157a9a71da06f5448fa17746dbee1d723b3d97769b1bcb8bf36fe4a4449310",
     "qualification/lib/probes.sh": "7de3a096e4f68e4f52f8712138f768a0438134d149f4b27a207b9a28460f8942",
-    "qualification/profile.sh": "5479390fe8d42b69a59a12bcc5cefdcd139cbfb435f728b412e96e9899c6bb1c",
+    "qualification/profile.sh": "f1aad4889f2a75c836028ec1290788b6e58f9941ee00aa7aff8e131295d86e17",
     "qualification/report.py": "a6b8be4f9cf612e913d0931a4748e35487cdc456df22758805f90543ba68618f",
     "qualification/run.sh": "c027fa04ec9195f430729bd50b40d41ce71a7a909bfb1e591fe581a4aa1d5a11"
   },
-  "generated_utc": "2026-11-30T20:25:49Z",
-  "manifest_sha256": "40bc091e3900e9d81b66e29b2b635e6c786d534759318ae4aa8392713f023c9b",
+  "generated_utc": "2026-12-01T00:20:16Z",
+  "manifest_sha256": "bfd7431963727742c96a97338c8b19dd8f04e10068c7246b35098a6e7319a1f4",
   "schema": 1
 }

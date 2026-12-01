@@ -271,6 +271,52 @@ if run_install terminal "$future"; then bad "installer accepted a closed window"
 fi
 [ -s "$TMP/rules" ] && ! grep -q '^21031:' "$TMP/rules" && ok "closed-window install added no object" || bad "closed-window install mutated state"
 
+# ---- monotonic admission: a wall-clock step cannot reopen the window -------
+# Target uptime 1000; the monotonic deadline 900 is already expired while the
+# UTC deadline is far in the future. This is the backward-wall-clock case.
+reset_state
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+if run_install terminal "$future" 900; then
+    bad "installer mutated after the monotonic deadline despite a future UTC deadline"
+else
+    rc=$?
+    [ "$rc" -eq 5 ] && ok "installer refuses after the monotonic deadline (backward wall-clock step)" ||
+        bad "monotonic-refusal install returned rc=$rc (want 5)"
+fi
+! grep -q '^21031:' "$TMP/rules" && ok "the monotonic refusal left the RPDB unchanged" ||
+    bad "the monotonic refusal still mutated the RPDB"
+
+# The forward-wall-clock case (UTC expired, monotonic still open) is also
+# refused: the UTC check is a fail-closed secondary bound, not a second window.
+reset_state
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+if run_install terminal "$past" 2000; then
+    bad "installer mutated with an expired UTC deadline and an open monotonic deadline"
+else
+    rc=$?
+    [ "$rc" -eq 5 ] && ok "installer retains the UTC fail-closed bound (forward wall-clock step)" ||
+        bad "forward-clock install returned rc=$rc (want 5)"
+fi
+
+# A monotonic deadline that cannot be read is a refusal, never a UTC fallback.
+reset_state
+if SADR_UPTIME_FILE="$TMP/no-such-uptime" run_install terminal "$future" 2000; then
+    bad "installer mutated with an unreadable monotonic clock"
+else
+    rc=$?
+    [ "$rc" -eq 5 ] && ok "installer refuses when the monotonic clock is unreadable" ||
+        bad "unreadable-clock install returned rc=$rc (want 5)"
+fi
+
+# The normal path still admits while both deadlines are open.
+reset_state
+printf '1000.00 2000.00\n' >"$TMP/uptime"
+if run_install terminal "$future" 2000 && grep -q '^21031:' "$TMP/rules"; then
+    ok "installer admits while the monotonic and UTC deadlines are open"
+else
+    bad "installer refused a valid monotonic admission"
+fi
+
 # ---- staged withdrawal ------------------------------------------------------
 reset_state
 install_all || bad "install_all for withdrawal failed"
@@ -320,6 +366,19 @@ grep -q '^21031:' "$TMP/rules" && ok "cleanup retains the terminal rule while a 
     bad "cleanup removed the terminal rule while a lookup remained"
 grep -q '^21029:' "$TMP/rules" && ok "the undeletable internal lookup is retained" ||
     bad "the internal lookup vanished unexpectedly"
+
+# A failed route deletion also retains the terminal protection: the lookups can
+# be gone while an owned internal route remains.
+reset_state
+install_all || bad "install_all for failed-route-terminal test failed"
+rc=0
+FAKE_DEL_FAIL=internal-unicast run_cleanup || rc=$?
+[ "$rc" -ne 0 ] && ok "cleanup reports failure when the internal unicast cannot be deleted" ||
+    bad "cleanup returned 0 despite a failed internal-unicast delete"
+grep -q '^21031:' "$TMP/rules" && ok "cleanup retains the terminal rule while an owned route remains" ||
+    bad "cleanup removed the terminal rule while an owned route remained"
+route_contains "$IDEST dev vxlan900 metric 1024 proto 194" 10000 &&
+    ok "the undeletable internal unicast is retained" || bad "the internal unicast vanished unexpectedly"
 
 # ---- verification failure modes --------------------------------------------
 reset_state

@@ -14,7 +14,7 @@ import pathlib
 import sys
 
 SCHEMA = 1
-FILES = (
+FILES_R1 = (
     "qualification/profile.sh",
     "qualification/run.sh",
     "qualification/authorization.py",
@@ -33,6 +33,22 @@ FILES = (
     "qualification/lib/controller.sh",
     "qualification/lib/probes.sh",
 )
+FILES_R3 = (
+    "qualification/profile.sh",
+    "qualification/authorization.py",
+    "qualification/report.py",
+    "qualification/execution_manifest.py",
+    "qualification/finalize-r3-candidate.sh",
+    "qualification/adapters/r3-canary.sh",
+    "qualification/adapters/r3-install.sh",
+    "qualification/adapters/r3-cleanup.sh",
+    "qualification/adapters/r3-recover.sh",
+    "qualification/adapters/r3-verify-clean.sh",
+    "qualification/lib/identity.sh",
+    "qualification/lib/controller.sh",
+    "qualification/lib/probes.sh",
+)
+PROFILES = {"r1": FILES_R1, "r3": FILES_R3}
 
 
 def sha256(path):
@@ -51,12 +67,13 @@ def canonical(files):
     ).encode("utf-8")
 
 
-def generate(root, out):
-    missing = [rel for rel in FILES if not (root / rel).is_file()]
+def generate(root, out, profile="r1"):
+    files_list = PROFILES[profile]
+    missing = [rel for rel in files_list if not (root / rel).is_file()]
     if missing:
         print(f"execution manifest: missing files: {', '.join(missing)}", file=sys.stderr)
         return 1
-    files = {rel: sha256(root / rel) for rel in FILES}
+    files = {rel: sha256(root / rel) for rel in files_list}
     document = {
         "schema": SCHEMA,
         "generated_utc": datetime.datetime.now(datetime.timezone.utc)
@@ -70,7 +87,8 @@ def generate(root, out):
     return 0
 
 
-def verify(root, manifest):
+def verify(root, manifest, profile="r1"):
+    files_list = PROFILES[profile]
     try:
         document = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -80,10 +98,10 @@ def verify(root, manifest):
         print("execution manifest: schema mismatch", file=sys.stderr)
         return 1
     files = document.get("files")
-    if not isinstance(files, dict) or set(files) != set(FILES):
+    if not isinstance(files, dict) or set(files) != set(files_list):
         print("execution manifest: file set mismatch", file=sys.stderr)
         return 1
-    for rel in FILES:
+    for rel in files_list:
         path = root / rel
         if not path.is_file():
             print(f"execution manifest: missing {rel}", file=sys.stderr)
@@ -108,15 +126,16 @@ def main():
     parser.add_argument("--root", required=True)
     parser.add_argument("--out")
     parser.add_argument("--manifest")
+    parser.add_argument("--profile", choices=sorted(PROFILES), default="r1")
     args = parser.parse_args()
     root = pathlib.Path(args.root).resolve()
     if args.write:
         if not args.out:
             parser.error("--write requires --out")
-        return generate(root, pathlib.Path(args.out))
+        return generate(root, pathlib.Path(args.out), args.profile)
     if not args.manifest:
         parser.error("--verify requires --manifest")
-    return verify(root, pathlib.Path(args.manifest))
+    return verify(root, pathlib.Path(args.manifest), args.profile)
 
 
 if __name__ == "__main__":

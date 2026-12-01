@@ -24,17 +24,13 @@ fi
 # shellcheck source=lib.sh
 . "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
-env_prerequisites
-MATRIX="$EVID/matrix"
+MATRIX=""
 only_selected() { # name
     [ -z "${SADR_MATRIX_ONLY:-}" ] && return 0
     case ",${SADR_MATRIX_ONLY}," in *",$1,"*) return 0 ;; esac
     return 1
 }
 SNAP_FILE="$TMP/inj/snapshot.txt"
-mkdir -p "$MATRIX"
-RECORDS="$MATRIX/records.jsonl"
-: >"$RECORDS"
 
 result_field() { # json key-path
     python3 - "$1" "$2" <<'PY' 2>/dev/null || true
@@ -645,6 +641,14 @@ if [ "${SADR_MATRIX_LIB_ONLY:-0}" = 1 ]; then
     # shellcheck disable=SC2317 # return exits a sourced file; exit is the executed fallback
     return 0 2>/dev/null || exit 0
 fi
+
+# The evidence root is created only by an executed matrix, never by a caller
+# that sources this file for its helpers.
+env_prerequisites
+MATRIX="$EVID/matrix"
+mkdir -p "$MATRIX"
+RECORDS="$MATRIX/records.jsonl"
+: >"$RECORDS"
 
 # Mutation boundaries first (the deployed state grows), then the adversarial set.
 

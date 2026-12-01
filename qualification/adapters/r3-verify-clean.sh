@@ -52,7 +52,6 @@ TPREF=${TPREF:?}
 ITABLE=${ITABLE:?}
 PTABLE=${PTABLE:?}
 IDEST=${IDEST:?}
-DEST_NET=${IDEST%/128}
 rules=$(ip -6 rule show) || { echo "verify: rule read failed" >&2; exit 5; }
 [ -n "$rules" ] || { echo "verify: empty rule output" >&2; exit 5; }
 printf '%s\n' "$rules" | awk 'NF && $0 !~ /^[0-9]+:/ { bad=1 } END { exit(bad ? 1 : 0) }' ||
@@ -96,10 +95,12 @@ t41913=$(ip -6 route show table 41913) || { echo "verify: table 41913 read faile
     { echo "verify: table 41913 changed" >&2; exit 3; }
 
 if [ "$MODE" = "--post" ]; then
-    timer=$(systemctl show sadr-r3-cleanup.timer -p LoadState -p ActiveState 2>/dev/null) ||
+    timer=$(systemctl show sadr-r3-cleanup.timer sadr-r3-cleanup.service -p ActiveState 2>/dev/null) ||
         { echo "verify: watchdog state unreadable" >&2; exit 5; }
-    if printf '%s\n' "$timer" | grep -qE 'LoadState=loaded|ActiveState=active'; then
-        echo "verify: watchdog still loaded or active" >&2; exit 3
+    inactive=$(printf '%s\n' "$timer" | grep -c '^ActiveState=inactive$' || true)
+    if [ "$inactive" -ne 2 ]; then
+        echo "verify: watchdog timer or service is not positively inactive" >&2
+        exit 3
     fi
     rundir=$(find /run -maxdepth 1 -name 'sadr-r3-*' -print -quit 2>/dev/null) ||
         { echo "verify: runtime-directory scan failed" >&2; exit 5; }

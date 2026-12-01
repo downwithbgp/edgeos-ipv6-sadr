@@ -61,6 +61,7 @@ RECOVER_SHA=${SADR_QUAL_RECOVER_SHA256:-}
 VERIFIER_PATH=${SADR_QUAL_VERIFIER_PATH:-$ROOT/qualification/adapters/r3-verify-clean.sh}
 VERIFIER_SHA=${SADR_QUAL_VERIFIER_SHA256:-}
 VERIFIER_MANIFEST=${SADR_QUAL_VERIFIER_MANIFEST:-$ROOT/docs/r3-execution-manifest.json}
+APPROVED_IF=${SADR_QUAL_APPROVED_IF:-}
 CTRL_IF=${SADR_QUAL_CTRL_IF:-}
 CTRL_GW6=${SADR_QUAL_GW6:-}
 SSH_KEY=${SADR_QUAL_SSH_KEY:-$HOME/.ssh/id_ed25519}
@@ -138,9 +139,10 @@ valid_rundir() {
 trap '' PIPE
 
 # ---- timing model ----------------------------------------------------------
-# Seven probe phases (A-G), 36 charged SSH round trips beyond the measured
-# deploy/teardown, 1.4 s per round trip, 15 s normal-sequence margin:
-# model = 11 + 7*3.5 + 36*1.4 + 8 + 2 = 96 s; 96 + 15 = 111 <= 120 cutoff.
+# Seven probe phases (A-G), 39 charged SSH round trips beyond the measured
+# deploy/teardown, 1.4 s per round trip, 15 s normal-sequence margin. The
+# enforced phase duration rounds 3.5 s up to 4 s:
+# model = 11 + 7*4 + 39*1.4 + 8 + 2 = 103.6 -> 104 s; 104 + 15 = 119 <= 120.
 # 130 + 85 = 215 <= 220 absence; 220 + 20 = 240 final.
 ROUND_TRIP_SECONDS=${SADR_QUAL_ROUND_TRIP_SECONDS:-1.4}
 RECOVERY_MARGIN=${SADR_QUAL_RECOVERY_MARGIN:-15}
@@ -156,7 +158,7 @@ TEARDOWN_RESERVE=${SADR_QUAL_TEARDOWN_RESERVE_SECONDS:-20}
 
 phase_seconds() {
     awk -v m="$MATCH_N" -v c="$CONTROL_N" -v i="$INTERVAL" \
-        'BEGIN { n = (m > c ? m : c); printf "%d", n * i + 1.5 }'
+        'BEGIN { n = (m > c ? m : c); x = n * i + 1.5; printf "%d", (x == int(x) ? x : int(x) + 1) }'
 }
 r3_timing_model() {
     awk -v d="$DEPLOY_SECONDS" -v p="$(phase_seconds)" -v rt="$BOUNDARY_ROUND_TRIPS" \
@@ -164,8 +166,10 @@ r3_timing_model() {
         -v m="$RECOVERY_MARGIN" \
         'BEGIN {
             total = d + 7 * p + rt * s + t + l
-            printf "%.0f deploy=%s probes=7x%s round_trips=%sx%s teardown=%s local=%s margin=%s\n",
-                   total, d, p, rt, s, t, l, m
+            rounded = int(total)
+            if (total > rounded) rounded++
+            printf "%d deploy=%s probes=7x%s round_trips=%sx%s teardown=%s local=%s margin=%s\n",
+                   rounded, d, p, rt, s, t, l, m
         }'
 }
 r3_timing_model_text() { r3_timing_model; }
@@ -569,6 +573,16 @@ stage0_prepare() {
     ip netns exec "$NS_E1" ip link set lo up
     ip netns exec "$NS_E2" ip link set lo up
     ip netns exec "$NS_E3" ip link set lo up
+    # Deterministic endpoint MACs. A target neighbour cache that still holds a
+    # previous run's entry for S, I, E or P then remains valid, so the
+    # pre-boundary preflight never needs a target-side neighbour write. The
+    # addresses are locally administered and distinct from the parent link.
+    ip netns exec "$NS_E1" ip link set dev "$MV1" address 02:53:41:44:52:01 2>"$CTRLERR" ||
+        controller_fail "cannot pin the source endpoint MAC"
+    ip netns exec "$NS_E2" ip link set dev "$MV2" address 02:53:41:44:52:02 2>"$CTRLERR" ||
+        controller_fail "cannot pin the destination endpoint MAC"
+    ip netns exec "$NS_E3" ip link set dev "$MV3" address 02:53:41:44:52:03 2>"$CTRLERR" ||
+        controller_fail "cannot pin the provider endpoint MAC"
     ip netns exec "$NS_E1" ip link set "$MV1" up 2>"$CTRLERR" || controller_fail "cannot raise $MV1"
     ip netns exec "$NS_E2" ip link set "$MV2" up 2>"$CTRLERR" || controller_fail "cannot raise $MV2"
     ip netns exec "$NS_E3" ip link set "$MV3" up 2>"$CTRLERR" || controller_fail "cannot raise $MV3"
@@ -776,6 +790,9 @@ stage1_preflight() {
     e_if=$(rssh "ip -6 route get $EDEST") || fail target_preflight "cannot determine the target egress interface for E"
     e_if=$(printf '%s\n' "$e_if" | sed -n 's/.* dev \([^ ]*\).*/\1/p')
     [ "$e_if" = "$PREFIX_IF" ] || fail target_preflight "I and E use different target egress interfaces ($PREFIX_IF vs $e_if)"
+    if [ -n "$APPROVED_IF" ] && [ "$PREFIX_IF" != "$APPROVED_IF" ]; then
+        fail target_preflight "target egress interface $PREFIX_IF != approved $APPROVED_IF"
+    fi
     ROUTER_MAC=$(rssh "cat /sys/class/net/$PREFIX_IF/address") ||
         fail target_preflight "cannot read the target interface MAC"
     printf '%s' "$ROUTER_MAC" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' ||
@@ -829,23 +846,21 @@ stage1_preflight() {
     fi
     containment_check
     neighbour_refresh_all
-    stage_done stage1 pass "version=$VERSION kernel=$KERNEL fingerprint=$FINGERPRINT egress_if=$PREFIX_IF protected=5 internal=$INTERNAL_BEFORE provider=$LOOKUP_BEFORE terminal=$TERMINAL_BEFORE itable=$ITABLE ptable=$TABLE table41913=$T41913_BEFORE containment=pass neighbours=refreshed"
+    local nbr_state="refreshed"
+    if [ -z "$NS_E2" ] || [ -z "$NS_E3" ]; then nbr_state="skipped-preflight"; fi
+    stage_done stage1 pass "version=$VERSION kernel=$KERNEL fingerprint=$FINGERPRINT egress_if=$PREFIX_IF protected=5 internal=$INTERNAL_BEFORE provider=$LOOKUP_BEFORE terminal=$TERMINAL_BEFORE itable=$ITABLE ptable=$TABLE table41913=$T41913_BEFORE containment=pass neighbours=$nbr_state"
 }
 
 neighbour_refresh() { # ns addr mac label
-    local ns=$1 addr=$2 mac=$3 label=$4 entry rep_out rep_rc=0
-    # A previous run can leave a REACHABLE entry with an old endpoint MAC, and
-    # delete+ping cannot always clear it. Program the controlled synthetic
-    # address to the known endpoint MAC deterministically, then use the ping to
-    # verify the dataplane/ND path.
-    rep_out=$(rssh_err "ip -6 neigh replace $addr lladdr $mac dev $PREFIX_IF nud reachable") || rep_rc=$?
-    say "neighbour $label: replace rc=$rep_rc output='$rep_out' expected_mac=$mac"
-    [ "$rep_rc" -eq 0 ] || fail target_preflight "$label cannot program the target neighbour entry: $rep_out"
+    local ns=$1 addr=$2 mac=$3 label=$4 entry
+    # Target-side writes are deliberately absent: the pre-boundary preflight is
+    # read-only apart from the ND exchange itself. The endpoint MACs are pinned
+    # at creation, so a stale target cache still names a valid endpoint and the
+    # ND exchange refreshes it; no target neighbour write is needed.
     ip netns exec "$ns" ping -6 -c 1 -W 2 -I "$addr" "$GW6" >/dev/null 2>"$CTRLERR" ||
         fail target_preflight "$label endpoint cannot exchange ND with the target from $addr"
     entry=$(rssh "ip -6 neigh show $addr dev $PREFIX_IF") ||
         fail target_preflight "$label neighbour read failed"
-    say "neighbour $label: entry='$entry' expected_mac=$mac"
     printf '%s' "$entry" | grep -Fqi "lladdr $mac" ||
         fail target_preflight "$label neighbour entry was not refreshed to $mac: $entry"
 }
@@ -885,7 +900,6 @@ containment_check() {
 }
 
 # ---- probes ----------------------------------------------------------------
-count_listener() { sadr_count_src "$LISTEN_LOG" "$1"; }
 LISTENER_COUNT=0
 listener_flow_count() { # dest src tag -> LISTENER_COUNT; 5 when unreadable
     local dest=$1 src=$2 tag=$3
@@ -943,11 +957,11 @@ require_capture_count() { # capture pattern -> CAPTURE_COUNT
 phase() { # tag
     local tag=$1
     local li0 le0 lc0 e3i0 e3e0 e2i0 e2e0 e2ip0 e2ep0 e2c0
-    listener_flow_count "$IDEST" "$SELECTOR" "$tag-i" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
+    listener_flow_count "$IDEST" "$SELECTOR" "$RUN_TAG-$tag-i" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
     li0=$LISTENER_COUNT
-    listener_flow_count "$EDEST" "$SELECTOR" "$tag-e" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
+    listener_flow_count "$EDEST" "$SELECTOR" "$RUN_TAG-$tag-e" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
     le0=$LISTENER_COUNT
-    listener_flow_count "$IDEST" "$CTRLSRC" "$tag-c" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
+    listener_flow_count "$IDEST" "$CTRLSRC" "$RUN_TAG-$tag-c" || fail dataplane_evidence "phase $tag: listener log missing or process stopped"
     lc0=$LISTENER_COUNT
     pcap_flow_count e3 "$SELECTOR" "$IDEST" "$ROUTER_MAC" "$E3_MAC" || fail dataplane_evidence "phase $tag: $CAPTURE_ERROR"
     e3i0=$FLOW_COUNT
@@ -967,13 +981,13 @@ phase() { # tag
     require_capture_count e1 '^[0-9]'
     e1_before=$CAPTURE_COUNT
     ( ip netns exec "$NS_E1" python3 "$OUT/send.py" "$SELECTOR" "$IDEST" "$PORT" \
-        "$MATCH_N" "$INTERVAL" "$tag-i" "$HOPLIMIT" ) &
+        "$MATCH_N" "$INTERVAL" "$RUN_TAG-$tag-i" "$HOPLIMIT" ) &
     local p_i=$!
     ( ip netns exec "$NS_E1" python3 "$OUT/send.py" "$SELECTOR" "$EDEST" "$PORT" \
-        "$MATCH_N" "$INTERVAL" "$tag-e" "$HOPLIMIT" ) &
+        "$MATCH_N" "$INTERVAL" "$RUN_TAG-$tag-e" "$HOPLIMIT" ) &
     local p_e=$!
     ip netns exec "$NS_E1" python3 "$OUT/send.py" "$CTRLSRC" "$IDEST" "$PORT" \
-        "$CONTROL_N" "$INTERVAL" "$tag-c" "$HOPLIMIT"
+        "$CONTROL_N" "$INTERVAL" "$RUN_TAG-$tag-c" "$HOPLIMIT"
     wait "$p_i" "$p_e"
     sleep 1
     require_capture_count e1 '^[0-9]'
@@ -982,11 +996,11 @@ phase() { # tag
     if [ $((e1_after - e1_before)) -lt "$expected" ]; then
         fail dataplane_evidence "phase $tag: source capture saw $((e1_after - e1_before)) of $expected sent datagrams"
     fi
-    listener_flow_count "$IDEST" "$SELECTOR" "$tag-i" || fail dataplane_evidence "phase $tag: listener read failed after send"
+    listener_flow_count "$IDEST" "$SELECTOR" "$RUN_TAG-$tag-i" || fail dataplane_evidence "phase $tag: listener read failed after send"
     PH_I=$((LISTENER_COUNT - li0))
-    listener_flow_count "$EDEST" "$SELECTOR" "$tag-e" || fail dataplane_evidence "phase $tag: listener read failed after send"
+    listener_flow_count "$EDEST" "$SELECTOR" "$RUN_TAG-$tag-e" || fail dataplane_evidence "phase $tag: listener read failed after send"
     PH_E=$((LISTENER_COUNT - le0))
-    listener_flow_count "$IDEST" "$CTRLSRC" "$tag-c" || fail dataplane_evidence "phase $tag: listener read failed after send"
+    listener_flow_count "$IDEST" "$CTRLSRC" "$RUN_TAG-$tag-c" || fail dataplane_evidence "phase $tag: listener read failed after send"
     PH_C=$((LISTENER_COUNT - lc0))
     pcap_flow_count e3 "$SELECTOR" "$IDEST" "$ROUTER_MAC" "$E3_MAC" || fail dataplane_evidence "phase $tag: $CAPTURE_ERROR"
     PH_I_PROV=$((FLOW_COUNT - e3i0))
@@ -1225,6 +1239,7 @@ stage_c() {
     [ "$PH_E_P2" -ge "$MATCH_N" ] || fail device_mutation "C E was not forwarded by P ($PH_E_P2/$MATCH_N)"
     [ "$PH_E_MAIN" -eq 0 ] || fail device_mutation "C E appeared on the main/internal path ($PH_E_MAIN)"
     [ "$PH_C" -eq "$CONTROL_N" ] || fail device_mutation "C control disturbed"
+    [ "$PH_C_MAIN" -ge "$CONTROL_N" ] || fail device_mutation "C control did not traverse the main path"
     verify_ingress C
     stage_done stage_c pass "I internal ($PH_I_MAIN at router MAC, provider=0); E provider ($PH_E_PROV via P, main=0); control=$PH_C/$CONTROL_N"
 }
@@ -1258,7 +1273,10 @@ stage_d() {
     [ "$PH_E_PROV" -ge "$MATCH_N" ] || fail device_mutation "D E did not use P ($PH_E_PROV/$MATCH_N)"
     [ "$PH_E_MAIN" -eq 0 ] || fail device_mutation "D E fell through to the main path ($PH_E_MAIN)"
     [ "$PH_C" -eq "$CONTROL_N" ] || fail device_mutation "D control disturbed"
+    [ "$PH_C_MAIN" -ge "$CONTROL_N" ] || fail device_mutation "D control did not traverse the main path"
     if [ "${SADR_QUAL_D2:-0}" = 1 ]; then
+        [ "${SADR_QUAL_RECOVERY:-}" = "test-harness" ] ||
+            fail harness "D2 is test-only and requires SADR_QUAL_RECOVERY=test-harness"
         say "D2 discrimination: remove only the provider internal-prefix guard; retain the internal lookup and guard"
         withdraw_step provider-internal-guard
         device_snapshot || fail device_mutation "state read failed after the D2 provider-guard withdrawal"
@@ -1281,6 +1299,7 @@ stage_d() {
         [ "$PH_E_PROV" -ge "$MATCH_N" ] || fail device_mutation "D2 E did not use P ($PH_E_PROV/$MATCH_N)"
         [ "$PH_E_MAIN" -eq 0 ] || fail device_mutation "D2 E fell through to main ($PH_E_MAIN)"
         [ "$PH_C" -eq "$CONTROL_N" ] || fail device_mutation "D2 control disturbed"
+        [ "$PH_C_MAIN" -ge "$CONTROL_N" ] || fail device_mutation "D2 control did not traverse the main path"
         install_step provider-internal-guard
         device_snapshot || fail device_mutation "state read failed after the D2 provider-guard restoration"
         printf '%s\n' "$PTABLE_NOW" | grep -q "^unreachable $IDEST" ||
@@ -1289,7 +1308,7 @@ stage_d() {
     fi
     local d2_note="the off-device D2 test"
     [ "${SADR_QUAL_D2:-0}" = 1 ] && d2_note="the off-device D2 phase"
-    stage_done stage_d pass "I rejected by the internal-table guard (0 delivered, 0 provider, 0 main); E still via P; control=$PH_C/$CONTROL_N; independent internal-guard distinction is $d2_note"
+    stage_done stage_d pass "I rejected with both per-prefix guards present (0 delivered, 0 provider, 0 main); E still via P; control=$PH_C/$CONTROL_N; independent internal-guard distinction is $d2_note"
 }
 
 # ---- Stage E: internal-lookup failure protection ---------------------------
@@ -1316,6 +1335,7 @@ stage_e() {
     [ "$PH_E_PROV" -ge "$MATCH_N" ] || fail device_provider "E E did not use P ($PH_E_PROV/$MATCH_N)"
     [ "$PH_E_MAIN" -eq 0 ] || fail device_provider "E E fell through to main ($PH_E_MAIN)"
     [ "$PH_C" -eq "$CONTROL_N" ] || fail device_provider "E control disturbed"
+    [ "$PH_C_MAIN" -ge "$CONTROL_N" ] || fail device_provider "E control did not traverse the main path"
     install_step internal-lookup
     device_snapshot || fail device_mutation "state read failed after internal-lookup restoration"
     [ "$(count_at "$IPREF")" -eq 1 ] || fail device_mutation "internal lookup was not restored"
@@ -1331,6 +1351,10 @@ stage_f() {
     # mutation so the late-recovery verdict is exercised deterministically.
     # Never set in a real execution; only the off-device matrix sets it.
     if [ -n "${SADR_TEST_DEADLINE_SKEW:-}" ]; then
+        [ "${SADR_QUAL_RECOVERY:-}" = "test-harness" ] ||
+            fail harness "SADR_TEST_DEADLINE_SKEW is test-only and requires SADR_QUAL_RECOVERY=test-harness"
+        printf '%s' "$SADR_TEST_DEADLINE_SKEW" | grep -Eq '^[1-9][0-9]*$' ||
+            fail harness "SADR_TEST_DEADLINE_SKEW must be a positive integer"
         DEADLINE_EPOCH=$((DEADLINE_EPOCH - SADR_TEST_DEADLINE_SKEW))
         if [ "$DEADLINE_UPTIME" -gt 0 ]; then
             DEADLINE_UPTIME=$((DEADLINE_UPTIME - SADR_TEST_DEADLINE_SKEW))
@@ -1354,6 +1378,7 @@ stage_f() {
     [ "$PH_E_PROV" -ge "$MATCH_N" ] || fail device_mutation "F E did not stay on P ($PH_E_PROV/$MATCH_N)"
     [ "$PH_E_MAIN" -eq 0 ] || fail device_mutation "F E appeared on the main path ($PH_E_MAIN)"
     [ "$PH_C" -eq "$CONTROL_N" ] || fail device_mutation "F control disturbed"
+    [ "$PH_C_MAIN" -ge "$CONTROL_N" ] || fail device_mutation "F control did not traverse the main path"
     verify_ingress F
     stage_done stage_f pass "I internal restored ($PH_I_MAIN/$MATCH_N, provider=0); E provider unchanged ($PH_E_PROV/$MATCH_N, main=0); control=$PH_C/$CONTROL_N"
 }
@@ -1375,6 +1400,7 @@ stage_g() {
     [ "$PH_I" -eq "$MATCH_N" ] || fail cleanup "original I forwarding was not restored ($PH_I/$MATCH_N)"
     [ "$PH_E" -eq "$MATCH_N" ] || fail cleanup "original E forwarding was not restored ($PH_E/$MATCH_N)"
     [ "$PH_C" -eq "$CONTROL_N" ] || fail cleanup "control was not restored ($PH_C/$CONTROL_N)"
+    [ "$PH_C_MAIN" -ge "$CONTROL_N" ] || fail cleanup "control did not return to the main path"
     [ "$PH_I_MAIN" -ge "$MATCH_N" ] || fail cleanup "restored I did not return to the main path"
     [ "$PH_E_MAIN" -ge "$MATCH_N" ] || fail cleanup "restored E did not return to the main path"
     [ "$PH_I_PROV" -eq 0 ] || fail cleanup "restored I still appeared on the provider path"
@@ -1599,22 +1625,25 @@ recovery_disarm() {
     esac
     local out rc=0 state state_rc trc
     if [ "$TIMER_ARMED" -eq 1 ] && [ -z "$TS_WATCHDOG_TEARDOWN_UTC" ]; then
-        out=$(rsudo_err "systemctl stop sadr-r3-cleanup.timer" 2>&1) || rc=$?
+        out=$(rsudo_err "systemctl stop sadr-r3-cleanup.timer sadr-r3-cleanup.service" 2>&1) || rc=$?
+        rsudo_err "systemctl reset-failed sadr-r3-cleanup.timer sadr-r3-cleanup.service" >/dev/null 2>&1 || true
         state_rc=0
-        state=$(rssh_err "systemctl show sadr-r3-cleanup.timer -p ActiveState" 2>&1) || state_rc=$?
+        state=$(rssh_err "systemctl show sadr-r3-cleanup.timer sadr-r3-cleanup.service -p ActiveState" 2>&1) || state_rc=$?
         if [ "$state_rc" -ne 0 ]; then
             RECOVERY_FAILURE="WATCHDOG_UNVERIFIABLE"
-            RECOVERY_DETAIL="timer state read failed: $state"
+            RECOVERY_DETAIL="timer/service state read failed: $state"
             return 5
         fi
-        case "$state" in
-            *ActiveState=active*)
-                RECOVERY_FAILURE="WATCHDOG_STILL_ACTIVE"
-                RECOVERY_DETAIL="timer stop rc=$rc; $state"
-                return 5 ;;
-        esac
+        # A stopped transient unit may remain loaded; only a positive
+        # ActiveState=inactive for both units is verified teardown.
+        inactive=$(printf '%s\n' "$state" | grep -c '^ActiveState=inactive$' || true)
+        if [ "$inactive" -ne 2 ]; then
+            RECOVERY_FAILURE="WATCHDOG_STILL_ACTIVE"
+            RECOVERY_DETAIL="timer/service stop rc=$rc; not positively inactive: $state"
+            return 5
+        fi
         TS_WATCHDOG_TEARDOWN_UTC=$(utc)
-        say "watchdog stopped (stop rc=$rc, state=$state) at $TS_WATCHDOG_TEARDOWN_UTC"
+        say "watchdog timer/service stopped (stop rc=$rc, state=$state) at $TS_WATCHDOG_TEARDOWN_UTC"
     fi
     if [ -n "$RUNDIR" ] && [ -z "$TS_RUNTIME_REMOVED_UTC" ]; then
         rc=0
@@ -1915,8 +1944,14 @@ result = {
         },
     },
     "guard_discrimination": {
-        "target_internal_table_guard": "corroborated_not_independent",
-        "target_provider_internal_guard": "independent_stage_E",
+        "target_internal_table_guard": (
+            "corroborated_not_independent"
+            if stages.get("stage_d", {}).get("status") == "pass" else "not_run"
+        ),
+        "target_provider_internal_guard": (
+            "independent_stage_E"
+            if stages.get("stage_e", {}).get("status") == "pass" else "not_run"
+        ),
         "offdevice_internal_table_guard_D2": (
             "not_run" if "d2" not in probes else
             ("pass" if (probes["d2"].get("i_delivered") == 0 and
@@ -2135,6 +2170,7 @@ printf '%s' "$IPREF" | grep -Eq '^[0-9]+$' || fail harness "invalid internal pri
 printf '%s' "$LOOKUP_PREF" | grep -Eq '^[0-9]+$' || fail harness "invalid provider priority: $LOOKUP_PREF"
 printf '%s' "$TERMINAL_PREF" | grep -Eq '^[0-9]+$' || fail harness "invalid terminal priority: $TERMINAL_PREF"
 # The Phase VII-B envelope is exact: 21029/21030/21031 and tables 10000/10001.
+[ "$SELECTOR" = "fd42:901::a1" ] || fail harness "R3 selector must be fd42:901::a1"
 [ "$IPREF" -eq 21029 ] || fail harness "internal priority must be 21029 for R3"
 [ "$LOOKUP_PREF" -eq 21030 ] || fail harness "provider priority must be 21030 for R3"
 [ "$TERMINAL_PREF" -eq 21031 ] || fail harness "terminal priority must be 21031 for R3"

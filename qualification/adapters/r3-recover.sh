@@ -40,6 +40,10 @@
 #        2 usage error
 set -u
 
+# A killed watchdog must not leave the bounded-attempt pidfile behind: the
+# independent --post verifier treats a staging file as a recovery failure.
+trap 'rm -f "${TMPDIR:-/tmp}/.sadr-r3.recover.$$"' EXIT INT TERM
+
 SELECTOR=${1:-}
 IPREF=${2:-}
 PPREF=${3:-}
@@ -176,7 +180,7 @@ bounded() {
     # setsid -w waits and propagates its exit status. Killing that group on
     # timeout takes descendants with it, so a timed-out attempt cannot leave a
     # child holding the cleanup lock or performing delayed work.
-    _b_pidfile="${TMPDIR:-/tmp}/.sadr-recover.$$"
+    _b_pidfile="${TMPDIR:-/tmp}/.sadr-r3.recover.$$"
     rm -f "$_b_pidfile"
     _b_child=""
     if command -v setsid >/dev/null 2>&1; then

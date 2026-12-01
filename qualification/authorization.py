@@ -80,7 +80,7 @@ if remaining < duration:
          f"max_duration_seconds={duration}", 15)
 
 for key in ("device_fingerprint", "adapter_sha256", "cleanup_sha256", "install_sha256",
-            "execution_manifest_sha256"):
+            "recover_sha256", "verifier_sha256", "execution_manifest_sha256"):
     if key in auth:
         value = auth[key]
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
@@ -92,6 +92,10 @@ if "artifact_sha256" in auth:
         fail("artifact_sha256 must be a string", 14)
     if value and not re.fullmatch(r"[0-9a-f]{64}", value):
         fail("artifact_sha256 must be 64 lowercase hex characters", 14)
+if "approved_egress_interface" in auth:
+    value = auth["approved_egress_interface"]
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]+", value):
+        fail("approved_egress_interface must be an interface name", 14)
 expected = auth.get("artifact_sha256") or ""
 if args.profile == "isolated" and not expected:
     fail("isolated profile requires artifact_sha256", 14)
@@ -115,5 +119,8 @@ print(json.dumps({
     "adapter_sha256": auth.get("adapter_sha256", ""),
     "cleanup_sha256": auth.get("cleanup_sha256", ""),
     "install_sha256": auth.get("install_sha256", ""),
+    "recover_sha256": auth.get("recover_sha256", ""),
+    "verifier_sha256": auth.get("verifier_sha256", ""),
+    "approved_egress_interface": auth.get("approved_egress_interface", ""),
     "execution_manifest_sha256": auth.get("execution_manifest_sha256", ""),
 }, sort_keys=True))

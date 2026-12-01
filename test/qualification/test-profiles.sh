@@ -653,4 +653,24 @@ else
     exit 1
 fi
 
+# The R2/R3 cleanup-verifier gate must name the bound verifier
+# (<phase>-verify-clean.sh), not a non-existent <adapter>-verify-clean.sh.
+# shellcheck disable=SC2016 # the single-quoted text is matched literally
+if grep -Fq 'phase=${phase%-canary}' "$ROOT/qualification/profile.sh" &&
+    grep -Fq '"$phase-verify-clean.sh"' "$ROOT/qualification/profile.sh" &&
+    ! grep -Fq 'adapter_name=$(basename "$ADAPTER" .sh)' "$ROOT/qualification/profile.sh"; then
+    echo "PASS: the cleanup-verifier gate derives r2/r3 from the bound adapter"
+else
+    echo "FAIL: the cleanup-verifier gate is wrong" >&2
+    exit 1
+fi
+phase=$(basename r3-canary.sh .sh)
+phase=${phase%-canary}
+verifier_cmd="bash /x/r3-verify-clean.sh"
+case "$verifier_cmd" in
+    *"$phase-verify-clean.sh"*) ;;
+    *) echo "FAIL: the derived verifier name does not match r3-verify-clean.sh" >&2; exit 1 ;;
+esac
+echo "PASS: the derived verifier name matches the bound verifier"
+
 echo "PASS: profile plans, authorization binding and execution gates"

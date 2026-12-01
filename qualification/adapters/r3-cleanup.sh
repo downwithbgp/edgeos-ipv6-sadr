@@ -29,9 +29,10 @@
 #            TERMINAL_PREF INTERNAL_TABLE PROVIDER_TABLE INTERNAL_DEST \
 #            PROVIDER_COVER PROVIDER_VIA INTERNAL_DEV PROVIDER_DEV [LOG] [RUNDIR]
 #        r3-cleanup.sh --runtime-dir RUNDIR
-# exit:  0 every owned object absent and verified; 2 lock/closed failure;
-#        3 foreign/ambiguous object or protected change; 4 deletion failed;
-#        5 unreadable/untrusted state; 7 lock timeout; 8 unknown step
+# exit:  0 every owned object absent and verified; 1 an owned object is present
+#        in --verify mode; 2 lock/closed failure; 3 foreign/ambiguous object or
+#        protected change; 4 deletion failed; 5 unreadable/untrusted state;
+#        7 lock timeout; 8 unknown step
 set -u
 IP=${SADR_IP_BIN:-ip} # test seam: a fake ip can be substituted off-device
 RUN_ROOT=${SADR_RUN_ROOT:-/run}
@@ -125,6 +126,8 @@ printf '%s' "$SELECTOR" | grep -Eq '^[0-9a-f:]+$' || { log "cleanup: invalid sel
 printf '%s' "$IDEST" | grep -Eq '^[0-9a-f:]+/128$' || { log "cleanup: internal destination must be /128"; exit 2; }
 printf '%s' "$COVER" | grep -Eq '^[0-9a-f:]+/[0-9]{1,3}$' || { log "cleanup: invalid covering prefix"; exit 2; }
 printf '%s' "$PVIA" | grep -Eq '^[0-9a-f:]+$' || { log "cleanup: invalid provider next hop"; exit 2; }
+printf '%s' "$IDEV" | grep -Eq '^[A-Za-z0-9_.:-]+$' || { log "cleanup: invalid internal device"; exit 2; }
+printf '%s' "$PDEV" | grep -Eq '^[A-Za-z0-9_.:-]+$' || { log "cleanup: invalid provider device"; exit 2; }
 if [ -n "$RUNDIR" ]; then
     case "$RUNDIR" in
         "$RUN_ROOT"/sadr-r3-[0-9]*-[0-9]*) ;;

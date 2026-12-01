@@ -88,6 +88,12 @@ while [ $# -gt 0 ]; do
 done
 case "$PROFILE" in plan|observe|canary|maintenance|isolated) ;; *) usage ;; esac
 [ -n "$OUT" ] || usage
+# The R3 adapter binds a separate executable manifest; every other path keeps
+# the historical R1/R2 manifest.
+MANIFEST_PROFILE=r1
+case "$(basename "${ADAPTER:-}")" in
+    r3-canary.sh) MANIFEST_PROFILE=r3; MANIFEST="$ROOT/docs/r3-execution-manifest.json" ;;
+esac
 mkdir -p "$OUT"
 TSV="$OUT/results.tsv"
 : >"$TSV"
@@ -120,7 +126,7 @@ PY
 
 
 verify_manifest() {
-    if python3 "$ROOT/qualification/execution_manifest.py" --verify --root "$ROOT" --manifest "$MANIFEST" >/dev/null 2>&1; then
+    if python3 "$ROOT/qualification/execution_manifest.py" --verify --profile "$MANIFEST_PROFILE" --root "$ROOT" --manifest "$MANIFEST" >/dev/null 2>&1; then
         MANIFEST_SHA=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$MANIFEST")
         return 0
     fi
@@ -137,7 +143,7 @@ try:
 except (OSError, ValueError) as exc:
     print(f"adapter result unreadable: {exc}", file=sys.stderr)
     raise SystemExit(2)
-if d.get("schema") != 2:
+if d.get("schema") not in (2, 3):
     print("adapter result schema mismatch", file=sys.stderr)
     raise SystemExit(2)
 if d.get("mode") != expected:
@@ -312,10 +318,15 @@ if [ "$BASELINE" -eq 1 ]; then
     record execution-manifest "Verify the execution manifest" pass "manifest_sha256=$MANIFEST_SHA" "execution_manifest.py --verify"
     ADAPTER_SHA=$(sha256sum "$ADAPTER" | awk '{print $1}')
     if [ "${SADR_QUAL_TEST_ADAPTER:-0}" != "1" ]; then
-        MANIFEST_ADAPTER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["files"]["qualification/adapters/r1-canary.sh"])' "$MANIFEST") ||
-            { echo "FAIL: cannot read the manifested R1 adapter hash" >&2; exit 2; }
+        if [ "$MANIFEST_PROFILE" = "r3" ]; then
+            BASELINE_KEY=qualification/adapters/r3-canary.sh
+        else
+            BASELINE_KEY=qualification/adapters/r1-canary.sh
+        fi
+        MANIFEST_ADAPTER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["files"][sys.argv[2]])' "$MANIFEST" "$BASELINE_KEY") ||
+            { echo "FAIL: cannot read the manifested baseline adapter hash" >&2; exit 2; }
         if [ "$ADAPTER_SHA" != "$MANIFEST_ADAPTER" ]; then
-            echo "FAIL: baseline adapter is not the manifested R1 adapter" >&2
+            echo "FAIL: baseline adapter is not the manifested adapter for $MANIFEST_PROFILE" >&2
             exit 2
         fi
     fi
@@ -423,6 +434,16 @@ if [ "$PROFILE" != "observe" ]; then
         export SADR_QUAL_CLEANUP_SHA256="$CLEANUP_SHA"
         export SADR_QUAL_INSTALL_PATH="$INSTALL"
         export SADR_QUAL_INSTALL_SHA256="$INSTALL_SHA"
+        if [ "$(basename "$ADAPTER")" = "r3-canary.sh" ]; then
+            AUTH_RECOVER=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("recover_sha256",""))' <<<"$auth_json")
+            AUTH_VERIFIER=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("verifier_sha256",""))' <<<"$auth_json")
+            AUTH_IF=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("approved_egress_interface",""))' <<<"$auth_json")
+            [ -n "$AUTH_RECOVER" ] || { echo "FAIL: the R3 authorization must bind recover_sha256" >&2; exit 2; }
+            [ -n "$AUTH_VERIFIER" ] || { echo "FAIL: the R3 authorization must bind verifier_sha256" >&2; exit 2; }
+            export SADR_QUAL_RECOVER_SHA256="$AUTH_RECOVER"
+            export SADR_QUAL_VERIFIER_SHA256="$AUTH_VERIFIER"
+            if [ -n "$AUTH_IF" ]; then export SADR_QUAL_APPROVED_IF="$AUTH_IF"; fi
+        fi
         if [ "$PROFILE" = "maintenance" ]; then cmdvar=SADR_QUAL_MAINTENANCE_CMD; else cmdvar=SADR_QUAL_CANARY_CMD; fi
         adapter_cmd=${!cmdvar:-}
         if [ -n "$adapter_cmd" ]; then
@@ -544,20 +565,22 @@ fi
 [ -n "${!var:-}" ] || { record "$id" "Execute authorized test" blocked "missing $var" ""; report execute; exit 1; }
 [ -n "${SADR_QUAL_CLEANUP_CMD:-}" ] || { record cleanup "Delete exact test objects" blocked "missing SADR_QUAL_CLEANUP_CMD" ""; report execute; exit 1; }
 [ -n "${SADR_QUAL_VERIFY_CMD:-}" ] || { record cleanup "Delete exact test objects" blocked "missing SADR_QUAL_VERIFY_CMD (cleanup verification)" ""; report execute; exit 1; }
-if [ "$(basename "$ADAPTER")" = "r2-canary.sh" ]; then
+if [ "$(basename "$ADAPTER")" = "r2-canary.sh" ] || [ "$(basename "$ADAPTER")" = "r3-canary.sh" ]; then
+    phase=$(basename "$ADAPTER" .sh)
+    phase=${phase%-canary}
     case "${SADR_QUAL_CLEANUP_CMD:-}" in
-        *r2-verify-clean.sh*) ;;
-        *) echo "FAIL: the R2 cleanup step must use the manifest-bound r2-verify-clean.sh" >&2; exit 2 ;;
+        *"$phase-verify-clean.sh"*) ;;
+        *) echo "FAIL: the $phase cleanup step must use the manifest-bound $phase-verify-clean.sh" >&2; exit 2 ;;
     esac
     case "${SADR_QUAL_VERIFY_CMD:-}" in
-        *r2-verify-clean.sh*) ;;
-        *) echo "FAIL: the R2 cleanup verification must use the manifest-bound r2-verify-clean.sh" >&2; exit 2 ;;
+        *"$phase-verify-clean.sh"*) ;;
+        *) echo "FAIL: the $phase cleanup verification must use the manifest-bound $phase-verify-clean.sh" >&2; exit 2 ;;
     esac
 fi
 export SADR_QUAL_CONFIG_FILE="$CONFIG"
 MUTATION_STARTED=1
 RESULT_FILE_MODE=0
-case "$(basename "$ADAPTER")" in r1-canary.sh|r2-canary.sh) RESULT_FILE_MODE=1 ;; esac
+case "$(basename "$ADAPTER")" in r1-canary.sh|r2-canary.sh|r3-canary.sh) RESULT_FILE_MODE=1 ;; esac
 if [ "${SADR_QUAL_REQUIRE_RESULT_FILE:-0}" = "1" ]; then
     RESULT_FILE_MODE=1
 fi

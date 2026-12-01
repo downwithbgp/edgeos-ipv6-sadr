@@ -94,17 +94,17 @@
     "F_internal_unicast_restore": "ip -6 route add fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000"
   },
   "withdraw_commands": {
-    "D_internal_unicast": "ip -6 route del fd42:900::a2/128 table 10000",
+    "D_internal_unicast": "ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
     "E_internal_lookup": "ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029"
   },
   "cleanup_order": [
     "ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029",
     "ip -6 rule del from fd42:901::a1 lookup 10001 pref 21030",
-    "ip -6 route del fd42:900::a2/128 table 10000",
-    "ip -6 route del unreachable fd42:900::a2/128 table 10000",
-    "ip -6 route del unreachable fd42:900::a2/128 table 10001",
-    "ip -6 route del fd42:900::/64 table 10001",
-    "ip -6 route del unreachable default table 10001",
+    "ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+    "ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10000",
+    "ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10001",
+    "ip -6 route del fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 table 10001",
+    "ip -6 route del unreachable default metric 4096 proto 194 table 10001",
     "ip -6 rule del from fd42:901::a1 unreachable pref 21031"
   ],
   "absence_requirements": {
@@ -146,8 +146,11 @@
     "absence_deadline_seconds": 220,
     "recovery_budget_seconds": 85,
     "teardown_reserve_seconds": 20,
-    "model_seconds": 96,
+    "model_seconds": 104,
+    "probe_phase_seconds": 4,
+    "charged_round_trips": 39,
     "normal_margin_seconds": 15,
+    "normal_sequence_fit_seconds": 119,
     "round_trip_seconds_assumed": 1.4,
     "measured_recalculation_required": true
   },
