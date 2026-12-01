@@ -1,0 +1,20 @@
+{
+  "files": {
+    "qualification/adapters/r3-canary.sh": "0b3e2acabee7a28cf891321f376313418189e1506149d9651c2feffd5546056d",
+    "qualification/adapters/r3-cleanup.sh": "23e3da7111e73e2ab9fd3709e5218653a9d06a93f8050f6b7ab253f746a602eb",
+    "qualification/adapters/r3-install.sh": "aba1b8afddcb68a5f26c5894f6c0df49ee7c9bdb034c259ddd20106130fa1f8e",
+    "qualification/adapters/r3-recover.sh": "9e4a355a45ea2396784549e8442df2f66e08b55dab17dbefff50c632afa5c540",
+    "qualification/adapters/r3-verify-clean.sh": "401c66c5b4d34b2ac29b2212b426ff5dd34e7816a917a33913b614c7629b7a81",
+    "qualification/authorization.py": "8f53e910ac50f4b8ed037978e0c21774701c249884e4560e780e1f4e98302caf",
+    "qualification/execution_manifest.py": "b1795d6d7059e867e828c26a8c621c9df9484d9ef660827ec7765445cffc34c0",
+    "qualification/finalize-r3-candidate.sh": "e38d043b525e40c4526e78637b29c76e6fc81abbd10419a181ec5d593a8fa710",
+    "qualification/lib/controller.sh": "b04af1993d8121e794ba112abe98e188fcd2f5e34d3711d40f039f322d8c5999",
+    "qualification/lib/identity.sh": "f2157a9a71da06f5448fa17746dbee1d723b3d97769b1bcb8bf36fe4a4449310",
+    "qualification/lib/probes.sh": "7de3a096e4f68e4f52f8712138f768a0438134d149f4b27a207b9a28460f8942",
+    "qualification/profile.sh": "f1aad4889f2a75c836028ec1290788b6e58f9941ee00aa7aff8e131295d86e17",
+    "qualification/report.py": "a6b8be4f9cf612e913d0931a4748e35487cdc456df22758805f90543ba68618f"
+  },
+  "generated_utc": "2026-12-01T00:20:16Z",
+  "manifest_sha256": "7ca6edd2ae221807a89d69353159fd8971c977275f487e1e079559f2137b887c",
+  "schema": 1
+}

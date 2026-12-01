@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "phase": "VII-B",
+  "experiment": "R3-internal-whitelist",
+  "status": "design-frozen-not-executed",
+  "generated_utc": "2026-11-30T00:00:00Z",
+  "precedence": [
+    "Phase VII-B maintainer decision",
+    "docs/v0.1.0-refinements.md",
+    "docs/architecture/ADR-0001-routing-model.md",
+    "docs/architecture/ADR-0002-sadr-implementation-review.md",
+    "docs/phase-vii-a/REPORT.md",
+    "docs/phase-vi-e/r3-request.md"
+  ],
+  "source": "fd42:901::a1/128",
+  "control_source": "fd42:900::a3/128",
+  "internal_destination": "fd42:900::a2/128",
+  "external_destination": "fd42:900::a5/128",
+  "provider_next_hop": "fd42:900::a4/128",
+  "lab_prefix": "fd42:900::/64",
+  "target_egress_interface": "vxlan900",
+  "controller_interface": "vxlan900c",
+  "controller_gateway": "fd42:900::1",
+  "internal_table": 10000,
+  "provider_table": 10001,
+  "priorities": {
+    "internal_lookup": 21029,
+    "provider_lookup": 21030,
+    "terminal": 21031
+  },
+  "route_protocol": 194,
+  "metrics": {
+    "preferred": 1024,
+    "guard": 4096
+  },
+  "rules": [
+    {
+      "priority": 21029,
+      "body": "from fd42:901::a1 lookup 10000",
+      "purpose": "internal whitelist lookup; first for S"
+    },
+    {
+      "priority": 21030,
+      "body": "from fd42:901::a1 lookup 10001",
+      "purpose": "provider lookup; after the internal whitelist"
+    },
+    {
+      "priority": 21031,
+      "body": "from fd42:901::a1 unreachable",
+      "purpose": "terminal guard; permanent until every experimental lookup and route is removed"
+    }
+  ],
+  "routes": {
+    "internal_table_10000": [
+      {
+        "form": "fd42:900::a2/128 dev vxlan900 metric 1024 proto 194",
+        "kind": "unicast",
+        "purpose": "preferred internal host route for I"
+      },
+      {
+        "form": "unreachable fd42:900::a2/128 metric 4096 proto 194",
+        "kind": "per-prefix guard",
+        "purpose": "blocks I when the internal unicast route is withdrawn"
+      }
+    ],
+    "provider_table_10001": [
+      {
+        "form": "unreachable default metric 4096 proto 194",
+        "kind": "default guard",
+        "purpose": "prevents fall-through to main"
+      },
+      {
+        "form": "fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194",
+        "kind": "covering unicast",
+        "purpose": "narrowest provider route covering both I and E"
+      },
+      {
+        "form": "unreachable fd42:900::a2/128 metric 4096 proto 194",
+        "kind": "internal-prefix guard",
+        "purpose": "blocks I when the internal lookup is missing, despite the covering /64"
+      }
+    ]
+  },
+  "install_commands": {
+    "B_terminal": "ip -6 rule add from fd42:901::a1 unreachable pref 21031",
+    "B_provider_default_guard": "ip -6 route add unreachable default metric 4096 proto 194 table 10001",
+    "B_provider_covering_unicast": "ip -6 route add fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 table 10001",
+    "B_provider_lookup": "ip -6 rule add from fd42:901::a1 lookup 10001 pref 21030",
+    "C_provider_internal_guard": "ip -6 route add unreachable fd42:900::a2/128 metric 4096 proto 194 table 10001",
+    "C_internal_guard": "ip -6 route add unreachable fd42:900::a2/128 metric 4096 proto 194 table 10000",
+    "C_internal_unicast": "ip -6 route add fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+    "C_internal_lookup": "ip -6 rule add from fd42:901::a1 lookup 10000 pref 21029",
+    "E_internal_lookup_restore": "ip -6 rule add from fd42:901::a1 lookup 10000 pref 21029",
+    "F_internal_unicast_restore": "ip -6 route add fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000"
+  },
+  "withdraw_commands": {
+    "D_internal_unicast": "ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+    "E_internal_lookup": "ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029"
+  },
+  "cleanup_order": [
+    "ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029",
+    "ip -6 rule del from fd42:901::a1 lookup 10001 pref 21030",
+    "ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+    "ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10000",
+    "ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10001",
+    "ip -6 route del fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 table 10001",
+    "ip -6 route del unreachable default metric 4096 proto 194 table 10001",
+    "ip -6 rule del from fd42:901::a1 unreachable pref 21031"
+  ],
+  "absence_requirements": {
+    "rules": {
+      "21029": "absent",
+      "21030": "absent",
+      "21031": "absent",
+      "selector_fd42:901::a1": "absent from every rule"
+    },
+    "tables": {
+      "10000": "no owned or foreign object; empty or not allocated",
+      "10001": "no owned or foreign object; empty or not allocated",
+      "any_table": "no proto 194 route"
+    },
+    "protected": {
+      "rules_10410_to_10414": 5,
+      "table_41913_routes": 2
+    },
+    "runtime": {
+      "timer": "sadr-r3-cleanup.timer not loaded and not active",
+      "runtime_dirs": "no /run/sadr-r3-* directory",
+      "staging": "no /tmp/.sadr-r3.* file"
+    }
+  },
+  "evidence": {
+    "matching_packets_per_destination_per_phase": 10,
+    "control_packets_per_phase": 5,
+    "destinations": ["fd42:900::a2", "fd42:900::a5"],
+    "phases": ["A", "B", "C", "D", "E", "F", "G"],
+    "captures": ["E1 source", "E2 destination", "E3 provider"],
+    "independent_internal_guard_discrimination": "off-device D2: internal lookup active, provider internal guard removed, internal unicast withdrawn; I rejected at table 10000, E via P",
+    "target_independent_internal_guard_claim": false,
+    "target_independent_provider_guard_claim": true
+  },
+  "timing": {
+    "maximum_mutation_window_seconds": 240,
+    "mutation_cutoff_seconds": 120,
+    "watchdog_start_seconds": 130,
+    "absence_deadline_seconds": 220,
+    "recovery_budget_seconds": 85,
+    "teardown_reserve_seconds": 20,
+    "model_seconds": 104,
+    "probe_phase_seconds": 4,
+    "charged_round_trips": 39,
+    "normal_margin_seconds": 15,
+    "normal_sequence_fit_seconds": 119,
+    "round_trip_seconds_assumed": 1.4,
+    "measured_recalculation_required": true
+  },
+  "authorization": {
+    "production_mutations": 1,
+    "consumed_at": "first privileged temporary router-side deployment",
+    "automatic_mutating_retry": false,
+    "fresh_operator_readiness_required": true
+  },
+  "forbidden": [
+    "main table mutation",
+    "table 41913 mutation",
+    "rules 10410-10414 mutation",
+    "production interface change",
+    "VXLAN, FRR or EVPN configuration change",
+    "second provider table",
+    "unicast default route",
+    "firewall change",
+    "HWNAT or FOE change",
+    "BGP withdrawal",
+    "package installation or migration",
+    "reboot",
+    "release tag or package publication"
+  ]
+}

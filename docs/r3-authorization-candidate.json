@@ -1,0 +1,119 @@
+{
+  "schema": "sadr-qualification-authorization/1",
+  "record_kind": "unsigned-candidate",
+  "status": "candidate",
+  "activated": false,
+  "phase": "VII-B",
+  "experiment": "R3-internal-whitelist",
+  "note": "UNSIGNED CANDIDATE ONLY. This record is not an authorization and must not be activated, consumed, copied into a grant, or used to execute anything on the production ER-X. It becomes an authorization only through a separate, time-bounded maintainer grant that binds this record's hashes, tuples and a fresh production baseline and operator-readiness attestation.",
+  "candidate_for": "one R3 internal-destination whitelist qualification on the identified production ER-X under the Phase VII-B conditional authorization",
+  "authorization_reference": "none - unsigned candidate, not granted",
+  "approved_resource_manifest": "docs/phase-vii-b/resource-manifest.json",
+  "device_id": "Ubiquiti EdgeRouter",
+  "device_fingerprint": "0896090dabbf415be33b51fe09e1edad5605e65febb95db9293bbe6b2d667440",
+  "observed_device_identity": "EdgeRouter.ER-e50.v3.0.1.5862409.250924.1407 / 4.14.54-UBNT / systemd 232",
+  "profile": "canary",
+  "target_class": "production",
+  "test_ids": [
+    "R3-internal-whitelist"
+  ],
+  "max_duration_seconds": 240,
+  "approved_egress_interface": "vxlan900",
+  "approved_mutation_scope": "synthetic source fd42:901::a1/128; internal table 10000; provider table 10001; rules from fd42:901::a1 lookup 10000 pref 21029, lookup 10001 pref 21030 and unreachable pref 21031; table 10000 unicast fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 and unreachable fd42:900::a2/128 metric 4096 proto 194; table 10001 unreachable default metric 4096 proto 194, fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 and unreachable fd42:900::a2/128 metric 4096 proto 194; no unicast default; no second provider table",
+  "recovery": "device-local systemd-run watchdog sadr-r3-cleanup.timer scheduled at 130 s from the mutation boundary on the target monotonic clock; admission cutoff 120 s; verified-absence deadline 220 s; final authorization boundary 240 s; bounded recovery uses the reviewed r3-recover.sh: at most 3 attempts, 2 s apart, 12 s cleanup and 8 s verify bounds per attempt, stopping on positively verified absence, closed window retained, foreign objects refused as intervention, runtime and per-attempt evidence retained on exhaustion; the independent verifier r3-verify-clean.sh must pass before disarm; a late-but-verified recovery is a qualification failure (deadline_breach) while recovery still completes; no automatic experiment retry; manual fallback is docs/phase-vii-b/design.md section 9",
+  "artifact_sha256": "",
+  "adapter_sha256": "0b3e2acabee7a28cf891321f376313418189e1506149d9651c2feffd5546056d",
+  "cleanup_sha256": "23e3da7111e73e2ab9fd3709e5218653a9d06a93f8050f6b7ab253f746a602eb",
+  "install_sha256": "aba1b8afddcb68a5f26c5894f6c0df49ee7c9bdb034c259ddd20106130fa1f8e",
+  "recover_sha256": "9e4a355a45ea2396784549e8442df2f66e08b55dab17dbefff50c632afa5c540",
+  "verifier_sha256": "401c66c5b4d34b2ac29b2212b426ff5dd34e7816a917a33913b614c7629b7a81",
+  "execution_manifest": "docs/r3-execution-manifest.json",
+  "execution_manifest_sha256": "7ca6edd2ae221807a89d69353159fd8971c977275f487e1e079559f2137b887c",
+  "resource_manifest": "docs/phase-vii-b/resource-manifest.json",
+  "route_rule_tuples": {
+    "rules": [
+      {
+        "priority": 21029,
+        "body": "from fd42:901::a1 lookup 10000",
+        "purpose": "internal whitelist lookup; first for S"
+      },
+      {
+        "priority": 21030,
+        "body": "from fd42:901::a1 lookup 10001",
+        "purpose": "provider lookup; after the internal whitelist"
+      },
+      {
+        "priority": 21031,
+        "body": "from fd42:901::a1 unreachable",
+        "purpose": "terminal guard; permanent until every experimental lookup and route is removed"
+      }
+    ],
+    "routes": {
+      "internal_table_10000": [
+        {
+          "form": "fd42:900::a2/128 dev vxlan900 metric 1024 proto 194",
+          "kind": "unicast",
+          "purpose": "preferred internal host route for I"
+        },
+        {
+          "form": "unreachable fd42:900::a2/128 metric 4096 proto 194",
+          "kind": "per-prefix guard",
+          "purpose": "blocks I when the internal unicast route is withdrawn"
+        }
+      ],
+      "provider_table_10001": [
+        {
+          "form": "unreachable default metric 4096 proto 194",
+          "kind": "default guard",
+          "purpose": "prevents fall-through to main"
+        },
+        {
+          "form": "fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194",
+          "kind": "covering unicast",
+          "purpose": "narrowest provider route covering both I and E"
+        },
+        {
+          "form": "unreachable fd42:900::a2/128 metric 4096 proto 194",
+          "kind": "internal-prefix guard",
+          "purpose": "blocks I when the internal lookup is missing, despite the covering /64"
+        }
+      ]
+    },
+    "install_commands": {
+      "B_terminal": "ip -6 rule add from fd42:901::a1 unreachable pref 21031",
+      "B_provider_default_guard": "ip -6 route add unreachable default metric 4096 proto 194 table 10001",
+      "B_provider_covering_unicast": "ip -6 route add fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 table 10001",
+      "B_provider_lookup": "ip -6 rule add from fd42:901::a1 lookup 10001 pref 21030",
+      "C_provider_internal_guard": "ip -6 route add unreachable fd42:900::a2/128 metric 4096 proto 194 table 10001",
+      "C_internal_guard": "ip -6 route add unreachable fd42:900::a2/128 metric 4096 proto 194 table 10000",
+      "C_internal_unicast": "ip -6 route add fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+      "C_internal_lookup": "ip -6 rule add from fd42:901::a1 lookup 10000 pref 21029",
+      "E_internal_lookup_restore": "ip -6 rule add from fd42:901::a1 lookup 10000 pref 21029",
+      "F_internal_unicast_restore": "ip -6 route add fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000"
+    },
+    "withdraw_commands": {
+      "D_internal_unicast": "ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+      "E_internal_lookup": "ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029"
+    },
+    "cleanup_order": [
+      "ip -6 rule del from fd42:901::a1 lookup 10000 pref 21029",
+      "ip -6 rule del from fd42:901::a1 lookup 10001 pref 21030",
+      "ip -6 route del fd42:900::a2/128 dev vxlan900 metric 1024 proto 194 table 10000",
+      "ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10000",
+      "ip -6 route del unreachable fd42:900::a2/128 metric 4096 proto 194 table 10001",
+      "ip -6 route del fd42:900::/64 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 table 10001",
+      "ip -6 route del unreachable default metric 4096 proto 194 table 10001",
+      "ip -6 rule del from fd42:901::a1 unreachable pref 21031"
+    ]
+  },
+  "timing_policy": "not set. A future grant must set not_before to the execution initiation, not_after = not_before + 600 s, a maximum 240 s mutation window including cleanup, a mutation-admission cutoff of 120 s, a watchdog start of 130 s and a verified-absence deadline of 220 s, all recalculated from fresh measured SSH latency before the boundary.",
+  "consumption_policy": "consumed at the first privileged temporary router-side deployment or other production mutation; no automatic mutating retry; if any mandatory gate fails, stop before mutation.",
+  "production_invariants": "management connectivity; IPv4 and IPv6 production forwarding; Route64 VXLAN; table 41913 and rules 10410-10414; vendor Quagga BGP state; internal reachability; DNS; CPU and memory availability; all unrelated packages, interfaces and services.",
+  "not_qualified": [
+    "the production priority allocator and active/staging pair implementation are not exercised by R3",
+    "R3 uses a synthetic /128 whitelist entry; it does not qualify production route mirroring or /64 lifecycle behaviour",
+    "G1a, G1d, G2 and accelerated-flow transition qualification remain open",
+    "no hardware qualification is claimed by this candidate"
+  ],
+  "production_state_untouched": "no R3 execution and no production mutation has been performed; this record is a candidate only."
+}

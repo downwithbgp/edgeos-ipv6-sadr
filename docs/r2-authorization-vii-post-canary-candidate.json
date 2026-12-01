@@ -1,0 +1,88 @@
+{
+  "schema": "sadr-qualification-authorization/1",
+  "record_kind": "unsigned-candidate",
+  "status": "candidate",
+  "activated": false,
+  "phase": "VI-I",
+  "note": "UNSIGNED CANDIDATE ONLY. This record is not an authorization and must not be activated, consumed, copied into a grant, or used to execute anything on the production ER-X. It supersedes docs/r2-authorization-vii-candidate.json, which is bound to the pre-monotonic manifest and must not be reused. No not_before/not_after window is set because no execution is authorized.",
+  "candidate_for": "a future R2 provider-table recovery qualification on the identified production ER-X, if and when the maintainer signs a separate authorization",
+  "authorization_reference": "none - unsigned candidate, not granted",
+  "approved_resource_manifest": "docs/phase-vi-e/r2-request.md section 2 (unchanged approved envelope, exactly these objects)",
+  "device_id": "Ubiquiti EdgeRouter",
+  "device_fingerprint": "0896090dabbf415be33b51fe09e1edad5605e65febb95db9293bbe6b2d667440",
+  "observed_device_identity": "EdgeRouter.ER-e50.v3.0.1.5862409.250924.1407 / 4.14.54-UBNT / systemd 232",
+  "profile": "canary",
+  "target_class": "production",
+  "test_ids": [
+    "R2-provider-table"
+  ],
+  "max_duration_seconds": 240,
+  "device_deadline_seconds": 210,
+  "controller_reserve_seconds": 30,
+  "approved_mutation_scope": "synthetic source fd42:901::a1/128; provider table 10001; lookup rule from fd42:901::a1 lookup 10001 pref 21030; terminal rule from fd42:901::a1 unreachable pref 21031; one unicast route fd42:900::a2/128 via fd42:900::a4 dev vxlan900 metric 1024 proto 194 in table 10001; one unreachable default metric 4096 proto 194 in table 10001; maximum mutation window 240 s including cleanup; no main-table, table 10000, second provider table, interface, firewall, offload, package, BGP, table 41913 or rules 10410-10414 change",
+  "recovery": "device-local systemd-run watchdog armed immediately after deployment with the remaining time to the 210 s device deadline, retaining the final 30 s controller reserve; bounded recovery uses the reviewed r2-recover.sh: at most 3 attempts, 2 s apart, 12 s cleanup and 8 s verify bounds per attempt, stopping on positively verified absence, closed window retained, foreign objects refused as intervention, runtime and per-attempt evidence retained on exhaustion; the verdict requires both the device-local --verify and the independent verifier; a late-but-verified recovery is a qualification failure (deadline_breach) while recovery still completes; no automatic experiment retry; DEADLINE_UPTIME is anchored on the target monotonic clock, and a reset/reboot is fail-closed",
+  "artifact_sha256": "",
+  "adapter_sha256": "9f04c824f3e72feca0e2d0b4c14f67b6ebfbcd4472fac14a297f6044c0098a1b",
+  "cleanup_sha256": "1fe49ceee5028f5ea59e329fb6370c0a425dd0cd3de776709cd636c2ed5e3bf4",
+  "install_sha256": "e01fe02a1c8395990e01f86ff80b596f2fdea270220974247acd25b8231fc5f8",
+  "recover_sha256": "5dbf22106e83a84ea6338ca6bf5e67d190353dd2922ac1bbc829e8e61efccac8",
+  "verifier_sha256": "565fd0dfc652eaa40a4b46e5706185f851f1e0683189d2f01feee6c04bc6e31a",
+  "execution_manifest": "docs/r1-execution-manifest.json",
+  "execution_manifest_sha256": "5d96420946d8986c6414a9b9bebb6f1aac1e695eab88f17bc9de372ae9719968",
+  "topology": "production ER-X over the existing permitted lab VXLAN vxlan900/vxlan900c; explicit controller interface/gateway override; no firewall change",
+  "topology_revalidation": {
+    "observed_utc": "2026-11-30T19:50Z",
+    "device_identity": "matches the frozen candidate; kernel 4.14.54-UBNT; systemd 232",
+    "rules": "7 total; 5 protected at 10410-10414; 0 at 21030/21031",
+    "selector": "fd42:901::a1 absent from rules and routes",
+    "table_10001": "empty",
+    "table_41913": "2 routes via vxlan41913",
+    "lab_vxlan": "vxlan900/vxlan900c reachable; fd42:900::1 and fd42:900::2",
+    "sadr_units_runtime": "none",
+    "exclusive_lock": "free at readiness"
+  },
+  "target_recovery_qualification": {
+    "staffed_re_run": {
+      "result": "PASS",
+      "rule_verified_utc": "2026-11-30T19:50:20Z",
+      "controller_killed_utc": "2026-11-30T19:50:21Z",
+      "absence_verified_utc": "2026-11-30T19:50:31Z",
+      "attempts": "1/3",
+      "last_attempt": "cleanup_rc=0 verify_rc=0 late=0 elapsed=2s elapsed_source=monotonic",
+      "independent_verifier_rc": 0,
+      "delayed_install_rc": 4,
+      "before_after_diffs": "empty",
+      "operator_session": "established before and after; still logged in",
+      "recovery_log_sha256": "40f227823f9d350dea2e3efbdf39a1501935237c95430841472a08675f52c7b0",
+      "cleanup_log_sha256": "e3f494587882bfcb5c76e5fbc65b76fe89244dce251fb4dc11d62aada80d44b4"
+    },
+    "first_run": {
+      "result": "automatic recovery PASS; readiness deviation",
+      "rule_verified_utc": "2026-11-30T19:37:38Z",
+      "absence_verified_utc": "2026-11-30T19:37:48Z",
+      "deviation": "the independent operator session ended at 19:33Z, before the mutation; the run is retained as technically passing but is superseded by the staffed re-run",
+      "recovery_log_sha256": "9933c7b618477ebf62235ee8421d8fa3cbdbdccf75727ca84db2ef9551e4b44d",
+      "cleanup_log_sha256": "87e76f0602db8a4184998018ad035dab8c9aed43961a6cec28b5936f6966addf"
+    }
+  },
+  "qualification_gates_met_offdevice": {
+    "real_kernel_A_to_F": "PASS",
+    "failure_injection_matrix": "28/28 PASS, each verdict verified by independent plain-kernel reads",
+    "controller_loss_watchdog": "3/3 PASS",
+    "independent_review": "completed; should-fix findings on reset handling, timing-model reads and evidence labeling fixed and re-tested",
+    "target_read_only_survey": "completed",
+    "target_watchdog_rehearsal": "PASS",
+    "execution_manifest": "5d96420946d8986c6414a9b9bebb6f1aac1e695eab88f17bc9de372ae9719968",
+    "single_rule_target_recovery": "PASS (staffed re-run; first run retained as technically passing with a readiness deviation)"
+  },
+  "not_qualified": [
+    "R2 itself has not been executed; no R2 authorization is active.",
+    "ribd/nsm behaviour under the R2 RPDB mutation remains unverified (no R2 mutation performed).",
+    "Timer accuracy under production load beyond AccuracySec=1s remains unmeasured.",
+    "The 240 s R2 envelope is a proposal: the preflight must measure the boundary, arming and verdict clock reads and re-check the timing model before crossing the mutation boundary.",
+    "The first single-rule canary run had a readiness deviation (the independent operator session ended before the mutation); it is superseded by the staffed re-run and is not counted as the qualifying run."
+  ],
+  "timing_policy": "not set. A future grant must set not_before to the execution initiation, not_after = not_before + 600 s, a maximum 240 s mutation window including cleanup, a device watchdog no later than 210 s from the mutation boundary with the final 30 s controller reserve, and the 12 s/8 s attempt bounds; the preflight must measure the three added target clock reads. Deadlines are never extended; no unattended execution.",
+  "consumption_policy": "not applicable - this record cannot be consumed. A future grant is consumed at the first production mutation or deployment of privileged temporary router-side infrastructure; strictly non-mutating preflight failures do not consume it.",
+  "production_state_untouched": "no R2 or R3 execution, no package installation, no production migration, no firewall/HWNAT/FOE/BGP/VXLAN/FRR/EVPN change, no reboot; table 41913 and rules 10410-10414 were never touched; the canary's exact rule was installed and removed by the device-local watchdog and verified absent; PR #1 remains draft and unmerged; no tag or release."
+}
